@@ -1,20 +1,15 @@
 use exex_proto::{SubscribeRequest, remote_ex_ex_client::RemoteExExClient};
-use reth_ethereum_primitives::EthPrimitives;
-use reth_exex_types::serde_bincode_compat::ExExNotification as BincodeExExNotification;
-use reth_tracing::tracing::{error, info, warn};
+use rex_wire::Notification;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tonic::transport::Endpoint;
-
-pub use reth_exex::ExExNotification;
-
-pub type EthBincodeNotification<'a> = BincodeExExNotification<'a, EthPrimitives>;
+use tracing::{error, info, warn};
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
-pub type CanonStateReceiver = mpsc::Receiver<ExExNotification>;
+pub type CanonStateReceiver = mpsc::Receiver<Notification>;
 
 pub fn subscribe(
     endpoint: impl Into<String>,
@@ -58,7 +53,7 @@ impl NotificationStream {
         }
     }
 
-    pub async fn next(&mut self) -> ExExNotification {
+    pub async fn next(&mut self) -> Notification {
         loop {
             if self.stream.is_none() {
                 self.connect().await;
@@ -66,20 +61,16 @@ impl NotificationStream {
 
             if let Some(ref mut stream) = self.stream {
                 match stream.message().await {
-                    Ok(Some(proto_notification)) => {
-                        match bincode::deserialize::<EthBincodeNotification>(
-                            &proto_notification.data,
-                        ) {
-                            Ok(bincode_notification) => {
-                                self.backoff = INITIAL_BACKOFF;
-                                return bincode_notification.into();
-                            }
-                            Err(e) => {
-                                error!(%e, "Failed to deserialize notification, skipping");
-                                continue;
-                            }
+                    Ok(Some(frame)) => match Notification::decode(&frame.data) {
+                        Ok(notification) => {
+                            self.backoff = INITIAL_BACKOFF;
+                            return notification;
                         }
-                    }
+                        Err(error) => {
+                            error!(%error, bytes = frame.data.len(), "notification unreadable, skipped");
+                            continue;
+                        }
+                    },
                     Ok(None) => {
                         warn!("Stream closed by server, reconnecting");
                         self.stream = None;

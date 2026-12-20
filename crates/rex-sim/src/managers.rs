@@ -3,8 +3,8 @@ use std::future::Future;
 
 use hashbrown::HashMap;
 
-use reth_revm::revm::primitives::{Address, B256, U256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
+use alloy_primitives::{Address, B256, U256};
+use revm_state::{AccountInfo, Bytecode};
 use tokio::sync::mpsc;
 
 use crate::error::SimError;

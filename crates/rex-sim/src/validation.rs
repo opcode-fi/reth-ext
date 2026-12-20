@@ -1,4 +1,4 @@
-use reth_revm::revm::primitives::B256;
+use alloy_primitives::B256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockInfo {

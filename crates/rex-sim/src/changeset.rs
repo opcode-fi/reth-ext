@@ -2,13 +2,14 @@ use hashbrown::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use alloy_primitives::Log;
-use reth_execution_types::Chain;
-use reth_revm::revm::primitives::U256;
-use reth_revm::revm::state::Bytecode;
-use reth_tracing::tracing::{error, info, warn};
-use rex_cons::ExExNotification;
+use alloy_consensus::{Header, Sealed};
+use alloy_eips::eip4895::Withdrawals;
+use alloy_primitives::{B256, Log};
+use alloy_rlp::Decodable;
+use revm_state::{AccountInfo, Bytecode};
+use rex_wire::{Chain, Notification};
 use tokio::sync::{mpsc, oneshot};
+use tracing::{error, info, warn};
 
 use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
 use crate::state::{StateSnapshot, StaticState};
@@ -20,7 +21,7 @@ use crate::validation::{
     BlockInfo, CommitValidation, CurrentState, ReorgValidation, validate_chain_committed,
     validate_chain_reorged,
 };
-use crate::{LogSink, StateUpdate, StateUpdateSender};
+use crate::{LogSink, SimError, StateUpdate, StateUpdateSender};
 
 pub struct FlushHandles {
     pub account: mpsc::Sender<oneshot::Sender<AccountCache>>,
@@ -30,7 +31,7 @@ pub struct FlushHandles {
 }
 
 pub async fn run_changeset_manager(
-    mut notifications: mpsc::Receiver<ExExNotification>,
+    mut notifications: mpsc::Receiver<Notification>,
     state: Arc<StaticState>,
     flush_handles: FlushHandles,
     ready_signal: Option<oneshot::Sender<u64>>,
@@ -45,13 +46,13 @@ pub async fn run_changeset_manager(
         let start = Instant::now();
 
         match notification {
-            ExExNotification::ChainCommitted { new } => {
-                let tip = new.tip();
-                let tip_num = tip.header().number;
-                let tip_hash = tip.hash();
+            Notification::Committed { new } => {
+                let tip = &new.tip;
+                let tip_num = tip.number;
+                let tip_hash = tip.hash;
                 let first_block = new.first();
-                let first_num = first_block.header().number;
-                let first_parent_hash = first_block.header().parent_hash;
+                let first_num = first_block.number;
+                let first_parent_hash = first_block.parent_hash;
 
                 let current_snapshot = state.snapshot();
                 let current_block = current_snapshot.block;
@@ -77,12 +78,10 @@ pub async fn run_changeset_manager(
                 };
                 let first_block_info = BlockInfo {
                     number: first_num,
-                    hash: first_block.hash(),
+                    hash: first_block.hash,
                     parent_hash: first_parent_hash,
                 };
-                let chain_blocks = new
-                    .blocks_and_receipts()
-                    .map(|(block, _)| (block.header().number, block.hash()));
+                let chain_blocks = new.blocks().map(|block| (block.number, block.hash));
 
                 let validation =
                     validate_chain_committed(current_state, first_block_info, chain_blocks);
@@ -128,20 +127,24 @@ pub async fn run_changeset_manager(
                     }
                 }
 
-                if !validation.is_acceptable() {
-                    let _ = flush_all_caches(&flush_handles).await;
+                let blocks = match extract_block_data(&new) {
+                    Ok(blocks) if validation.is_acceptable() => blocks,
+                    refused => {
+                        let _ = flush_all_caches(&flush_handles).await;
 
-                    let stale_state = mark_stale(&current_snapshot);
-                    state.swap(stale_state);
-                    error!(
-                        target: "rex-sim",
-                        current_block,
-                        generation = state.generation(),
-                        reason = "chain continuity gap",
-                        "State marked as STALE - simulations will fail until valid notification"
-                    );
-                    continue;
-                }
+                        let stale_state = mark_stale(&current_snapshot);
+                        state.swap(stale_state);
+                        error!(
+                            target: "rex-sim",
+                            current_block,
+                            generation = state.generation(),
+                            undecodable = ?refused.err(),
+                            reason = "chain continuity gap",
+                            "State marked as STALE - simulations will fail until valid notification"
+                        );
+                        continue;
+                    }
+                };
 
                 let (account_cache, code_cache, storage_cache, block_hash_cache) =
                     flush_all_caches(&flush_handles).await;
@@ -149,7 +152,6 @@ pub async fn run_changeset_manager(
                 let caches =
                     caches_from_tuple(account_cache, code_cache, storage_cache, block_hash_cache);
                 let changes = extract_execution_changes(&new);
-                let blocks = extract_block_data(&new);
                 let tip = ChainTip {
                     number: tip_num,
                     hash: tip_hash,
@@ -237,13 +239,13 @@ pub async fn run_changeset_manager(
                 }
             }
 
-            ExExNotification::ChainReorged { old, new } => {
-                let old_tip_num = old.tip().header().number;
-                let old_tip_hash = old.tip().hash();
-                let new_tip_num = new.tip().header().number;
-                let new_tip_hash = new.tip().hash();
-                let old_first_num = old.first().header().number;
-                let reorg_depth = old.len();
+            Notification::Reorged { old, new } => {
+                let old_tip_num = old.tip.number;
+                let old_tip_hash = old.tip.hash;
+                let new_tip_num = new.tip.number;
+                let new_tip_hash = new.tip.hash;
+                let old_first_num = old.first().number;
+                let reorg_depth = old.blocks().count();
 
                 let current_snapshot = state.snapshot();
                 let current_block = current_snapshot.block;
@@ -269,11 +271,9 @@ pub async fn run_changeset_manager(
                 let old_tip_info = BlockInfo {
                     number: old_tip_num,
                     hash: old_tip_hash,
-                    parent_hash: old.tip().header().parent_hash,
+                    parent_hash: old.tip.parent_hash,
                 };
-                let old_chain_blocks = old
-                    .blocks_and_receipts()
-                    .map(|(block, _)| (block.header().number, block.hash()));
+                let old_chain_blocks = old.blocks().map(|block| (block.number, block.hash));
 
                 let validation =
                     validate_chain_reorged(current_state, old_tip_info, old_chain_blocks);
@@ -289,22 +289,25 @@ pub async fn run_changeset_manager(
 
                 let _ = flush_all_caches(&flush_handles).await;
 
-                if !validation.is_acceptable() {
-                    let stale_state = mark_stale(&current_snapshot);
-                    state.swap(stale_state);
-                    error!(
-                        target: "rex-sim",
-                        current_block,
-                        generation = state.generation(),
-                        reason = "reorg chain mismatch",
-                        "State marked as STALE - simulations will fail until valid notification"
-                    );
-                    continue;
-                }
+                let blocks = match extract_block_data(&new) {
+                    Ok(blocks) if validation.is_acceptable() => blocks,
+                    refused => {
+                        let stale_state = mark_stale(&current_snapshot);
+                        state.swap(stale_state);
+                        error!(
+                            target: "rex-sim",
+                            current_block,
+                            generation = state.generation(),
+                            undecodable = ?refused.err(),
+                            reason = "reorg chain mismatch",
+                            "State marked as STALE - simulations will fail until valid notification"
+                        );
+                        continue;
+                    }
+                };
 
                 let common_ancestor = old_first_num.saturating_sub(1);
                 let changes = extract_execution_changes(&new);
-                let blocks = extract_block_data(&new);
                 let tip = ChainTip {
                     number: new_tip_num,
                     hash: new_tip_hash,
@@ -358,10 +361,10 @@ pub async fn run_changeset_manager(
                 }
             }
 
-            ExExNotification::ChainReverted { old } => {
-                let old_tip_num = old.tip().header().number;
-                let old_tip_hash = old.tip().hash();
-                let old_first_num = old.first().header().number;
+            Notification::Reverted { old } => {
+                let old_tip_num = old.tip.number;
+                let old_tip_hash = old.tip.hash;
+                let old_first_num = old.first().number;
 
                 let current_snapshot = state.snapshot();
                 let current_block = current_snapshot.block;
@@ -386,7 +389,7 @@ pub async fn run_changeset_manager(
                 if let Some(ref sender) = update_sender {
                     let _ = sender.send(StateUpdate {
                         block: common_ancestor,
-                        block_hash: reth_revm::revm::primitives::B256::ZERO,
+                        block_hash: alloy_primitives::B256::ZERO,
                         generation: state.generation(),
                     });
                 }
@@ -440,31 +443,31 @@ fn caches_from_tuple(
 }
 
 fn extract_execution_changes(chain: &Chain) -> ExecutionChanges {
-    let execution_outcome = chain.execution_outcome();
-    let bundle = execution_outcome.state();
+    let contracts: HashMap<B256, Bytecode> = chain
+        .contracts
+        .iter()
+        .map(|contract| (contract.code_hash, Bytecode::new_raw(contract.code.clone())))
+        .collect();
 
-    let mut accounts: HashMap<reth_revm::revm::primitives::Address, AccountChange> = HashMap::new();
-    let mut contracts = HashMap::new();
-
-    for (address, bundle_account) in bundle.state() {
-        let mut storage = HashMap::new();
-        for (slot, slot_value) in &bundle_account.storage {
-            let slot_u256 = U256::from_be_bytes::<32>(slot.to_be_bytes::<32>());
-            storage.insert(slot_u256, slot_value.present_value);
-        }
-
-        accounts.insert(
-            *address,
-            AccountChange {
-                info: bundle_account.info.clone(),
-                storage,
-            },
-        );
-    }
-
-    for (code_hash, bytecode) in &bundle.contracts {
-        contracts.insert(*code_hash, Bytecode::new_raw(bytecode.original_bytes()));
-    }
+    let accounts = chain
+        .accounts
+        .iter()
+        .map(|change| {
+            (
+                change.address,
+                AccountChange {
+                    info: change.info.as_ref().map(|info| AccountInfo {
+                        balance: info.balance,
+                        nonce: info.nonce,
+                        code_hash: info.code_hash,
+                        code: contracts.get(&info.code_hash).cloned(),
+                        ..Default::default()
+                    }),
+                    storage: change.storage.iter().copied().collect(),
+                },
+            )
+        })
+        .collect();
 
     ExecutionChanges {
         accounts,
@@ -472,33 +475,43 @@ fn extract_execution_changes(chain: &Chain) -> ExecutionChanges {
     }
 }
 
-fn extract_block_data(chain: &Chain) -> Vec<BlockData> {
+fn extract_block_data(chain: &Chain) -> Result<Vec<BlockData>, SimError> {
     chain
-        .blocks_and_receipts()
-        .map(|(block, receipts)| BlockData {
-            number: block.header().number,
-            hash: block.hash(),
-            header: block.sealed_header().clone(),
-            withdrawals: block.body().withdrawals.clone(),
-            receipts: receipts.to_vec(),
-            tx_hashes: block
-                .body()
-                .transactions
-                .iter()
-                .map(|tx| *tx.tx_hash())
-                .collect(),
+        .blocks()
+        .map(|block| {
+            let undecodable = |source| SimError::Block {
+                number: block.number,
+                source,
+            };
+            Ok(BlockData {
+                number: block.number,
+                hash: block.hash,
+                header: Sealed::new_unchecked(
+                    Header::decode(&mut block.header.as_ref()).map_err(undecodable)?,
+                    block.hash,
+                ),
+                withdrawals: block
+                    .withdrawals
+                    .as_ref()
+                    .map(|rlp| Withdrawals::decode(&mut rlp.as_ref()))
+                    .transpose()
+                    .map_err(undecodable)?,
+                receipts: block.receipts.clone(),
+                tx_hashes: block
+                    .transactions
+                    .iter()
+                    .map(|transaction| transaction.hash)
+                    .collect(),
+            })
         })
         .collect()
 }
 
 fn extract_logs(chain: &Chain) -> Vec<Log> {
-    let mut logs = Vec::new();
-    for (_, receipts) in chain.blocks_and_receipts() {
-        for receipt in receipts {
-            for log in &receipt.logs {
-                logs.push(log.clone());
-            }
-        }
-    }
-    logs
+    chain
+        .blocks()
+        .flat_map(|block| &block.receipts)
+        .flat_map(|receipt| &receipt.logs)
+        .map(|log| Log::new_unchecked(log.address, log.topics.clone(), log.data.clone()))
+        .collect()
 }

@@ -1,0 +1,16 @@
+[package]
+name = "rex-wire"
+version = "0.2.0"
+edition = "2024"
+description = "The reth-rex notification stream: block and state changes in a layout that does not depend on reth's types"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/opcode-fi/reth-ext"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+alloy-primitives = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+bincode = "1"
+thiserror = "2"

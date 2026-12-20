@@ -1,20 +1,14 @@
 use std::fs;
 use std::path::Path;
 
-use reth_ethereum_primitives::EthPrimitives;
-use reth_exex_types::serde_bincode_compat::ExExNotification as BincodeExExNotification;
-use rex_cons::ExExNotification;
+use rex_wire::Notification;
 
-pub type EthBincodeNotification<'a> = BincodeExExNotification<'a, EthPrimitives>;
-
-pub fn load_notification(path: impl AsRef<Path>) -> eyre::Result<ExExNotification> {
-    let data = fs::read(path.as_ref())?;
-    let bincode_notification: EthBincodeNotification = bincode::deserialize(&data)?;
-    Ok(bincode_notification.into())
+pub fn load_notification(path: impl AsRef<Path>) -> eyre::Result<Notification> {
+    Ok(Notification::decode(&fs::read(path.as_ref())?)?)
 }
 
-pub fn load_commit(artifacts_dir: impl AsRef<Path>, block: u64) -> eyre::Result<ExExNotification> {
-    let filename = format!("commit_{}_{}.bincode", block, block);
+pub fn load_commit(artifacts_dir: impl AsRef<Path>, block: u64) -> eyre::Result<Notification> {
+    let filename = format!("commit_{}_{}.wire", block, block);
     let path = artifacts_dir.as_ref().join(filename);
     load_notification(path)
 }
@@ -25,9 +19,9 @@ pub fn load_reorg(
     old_end: u64,
     new_start: u64,
     new_end: u64,
-) -> eyre::Result<ExExNotification> {
+) -> eyre::Result<Notification> {
     let filename = format!(
-        "reorg_{}_{}_to_{}_{}.bincode",
+        "reorg_{}_{}_to_{}_{}.wire",
         old_start, old_end, new_start, new_end
     );
     let path = artifacts_dir.as_ref().join(filename);
@@ -38,8 +32,8 @@ pub fn load_revert(
     artifacts_dir: impl AsRef<Path>,
     start: u64,
     end: u64,
-) -> eyre::Result<ExExNotification> {
-    let filename = format!("revert_{}_{}.bincode", start, end);
+) -> eyre::Result<Notification> {
+    let filename = format!("revert_{}_{}.wire", start, end);
     let path = artifacts_dir.as_ref().join(filename);
     load_notification(path)
 }
@@ -53,7 +47,7 @@ pub fn list_commit_blocks(artifacts_dir: impl AsRef<Path>) -> eyre::Result<Vec<u
         let filename = filename.to_string_lossy();
 
         if filename.starts_with("commit_")
-            && filename.ends_with(".bincode")
+            && filename.ends_with(".wire")
             && let Some(block_str) = filename
                 .strip_prefix("commit_")
                 .and_then(|s| s.split('_').next())
@@ -75,11 +69,11 @@ pub fn list_reorgs(artifacts_dir: impl AsRef<Path>) -> eyre::Result<Vec<(u64, u6
         let filename = entry.file_name();
         let filename = filename.to_string_lossy();
 
-        if filename.starts_with("reorg_") && filename.ends_with(".bincode") {
+        if filename.starts_with("reorg_") && filename.ends_with(".wire") {
             let parts: Vec<&str> = filename
                 .strip_prefix("reorg_")
                 .unwrap_or("")
-                .strip_suffix(".bincode")
+                .strip_suffix(".wire")
                 .unwrap_or("")
                 .split("_to_")
                 .collect();

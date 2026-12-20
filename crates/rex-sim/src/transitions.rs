@@ -1,10 +1,10 @@
 use hashbrown::HashMap;
 
+use alloy_consensus::{Header, Sealed};
 use alloy_eips::eip4895::Withdrawals;
-use reth_ethereum_primitives::Receipt;
-use reth_primitives_traits::SealedHeader;
-use reth_revm::revm::primitives::{Address, B256, U256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
+use alloy_primitives::{Address, B256, U256};
+use revm_state::{AccountInfo, Bytecode};
+use rex_wire::Receipt;
 
 use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
 use crate::state::StateSnapshot;
@@ -60,7 +60,7 @@ pub struct ExecutionChanges {
 pub struct BlockData {
     pub number: u64,
     pub hash: B256,
-    pub header: SealedHeader,
+    pub header: Sealed<Header>,
     pub withdrawals: Option<Withdrawals>,
     pub receipts: Vec<Receipt>,
     pub tx_hashes: Vec<B256>,
@@ -243,13 +243,13 @@ mod tests {
         Address::from(bytes)
     }
 
-    fn test_header(number: u64, hash: B256) -> SealedHeader {
+    fn test_header(number: u64, hash: B256) -> Sealed<Header> {
         use alloy_consensus::Header;
         let header = Header {
             number,
             ..Default::default()
         };
-        SealedHeader::new(header, hash)
+        Sealed::new_unchecked(header, hash)
     }
 
     fn test_block_data(number: u64) -> BlockData {

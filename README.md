@@ -17,7 +17,7 @@ Nothing here is chain-strategy code — it is the plumbing under it.
                reth node                                     your process
   ┌───────────────────────────────┐               ┌────────────────────────────────┐
   │ EthereumNode::default()       │               │ rex-cons                       │
-  │   └ ExEx "reth-rex-ext"       │               │   reconnect + bincode decode   │
+  │   └ ExEx "reth-rex-ext"       │               │   reconnect + rex-wire decode  │
   │       canonical_state_stream  │───── :10000 ─►│              │                 │
   │                               │               │              ▼                 │
   │                               │               │ rex-sim                        │
@@ -43,8 +43,37 @@ after that comes from the stream.
 | [`rex-sim`](crates/rex-sim) | The state layer. Keeps a `StateSnapshot` at chain tip by applying each notification's `ExecutionOutcome`, hydrates whatever it has never seen from the node's RPC, and exposes it as a `revm::DatabaseRef`. |
 | [`provider-ext`](crates/provider-ext) | Small alloy conveniences used alongside the above: `call_sol` / `call_raw` on any `Provider`, plus two async cache helpers. Independent of the rest. |
 
+| [`rex-wire`](crates/rex-wire) | The stream format since 0.2: blocks (header RLP, raw transactions with sender, receipts) and the account, storage and code changes, in a layout built only from `alloy-primitives`. A `u32` format tag leads every frame. |
+| [`rex-bridge`](crates/rex-bridge) | Reads the bincode stream of a `reth-rex` built on reth v2.3.0 and re-serves it as `rex-wire` frames on another port. It exists until `reth-rex` emits `rex-wire` itself. |
+
 `reth-rex` and `rex-cons` are deliberately tiny and boring. The substance is in
 `rex-sim` — see [docs/DESIGN.md](docs/DESIGN.md).
+
+## Why 0.2 changed the stream
+
+Up to 0.1 the stream was reth's own `ExExNotification`, bincode-encoded. That
+layout follows reth's internal types, so it changes when reth changes them: none
+of 60 notifications captured from a v2.3.0 node decode with the types of reth
+v2.12.1. A consumer left on the old build logs the decode error, skips the
+message, and keeps serving the state of the last block it understood. Upgrading
+the node therefore meant rebuilding and restarting every consumer at the same
+moment.
+
+`rex-wire` carries what `rex-sim` reads and nothing else, and none of it is a
+reth type. On the same 60 notifications every account, slot, code, header,
+transaction hash, sender, receipt and log is identical to the bincode stream;
+frames are a third of the size and decode in 0.5 ms instead of 6 ms. From 0.2
+`rex-cons` and `rex-sim` have no reth dependency at all, so the node's reth
+version and a consumer's EVM version move independently.
+
+```bash
+cd crates/rex-bridge && cargo run --release -- http://127.0.0.1:10000 127.0.0.1:10011
+```
+
+Point 0.2 consumers at the bridge's port. `rex-sim` needs exactly one of the
+features `revm-40` and `revm-43`, matching the consumer's revm. A consumer that
+stays on revm 40 because it also depends on reth v2.3.0 crates must keep its own
+`alloy-rpc-types = "=2.0.5"` pin: 0.2 no longer carries it.
 
 ## Why not just use the RPC
 
@@ -96,7 +125,7 @@ cd crates/rex-cons
 cargo run --release --example subscribe -- http://127.0.0.1:10000
 ```
 
-Writes each notification to `artifacts/` as bincode. Those files are the input
+Writes each notification to `artifacts/` as a `rex-wire` frame. Those files are the input
 to `rex-sim`'s offline replay tests, so capture a few hundred blocks once and you
 can iterate on state-transition logic with no node running.
 
@@ -105,7 +134,7 @@ can iterate on state-transition logic with no node running.
 ```rust
 use rex_sim::RexSim;
 use rex_sim::state::StateValidity;
-use reth_revm::{Context, DatabaseRef, MainBuilder, MainContext};
+use revm::{Context, DatabaseRef, MainBuilder, MainContext};
 
 let handle = tokio::runtime::Handle::current();
 let canon_rx = rex_cons::subscribe("http://127.0.0.1:10000", &handle);
@@ -156,7 +185,7 @@ Run from inside the crate directory.
 
 | example | what it does |
 | --- | --- |
-| `subscribe` | Connects and writes every notification to `artifacts/` as bincode. |
+| `subscribe` | Connects and writes every notification to `artifacts/` as a `rex-wire` frame. |
 
 ## Building
 
@@ -170,23 +199,20 @@ around, and lets the Docker build copy two directories instead of the repo.
 cd crates/rex-sim && cargo build --release --locked
 ```
 
-`rex-cons` and `rex-sim` declare `alloy-rpc-types` and `alloy-rpc-types-engine`
-at `=2.0.5` without using them directly. **That is deliberate and load-bearing.**
-A git dependency does not carry its `Cargo.lock`, so a consumer resolving these
-crates fresh picks up a newer alloy and reth v2.3.0 stops compiling
-(`missing field target_gas_limit in EthPayloadAttributes`). The pin is the only
-thing that travels with the dependency. Do not remove it as an unused dep.
+The locks are committed and `--locked` is the intended way to build. Only
+`reth-rex` and `rex-bridge` depend on reth, each by a **git tag pin (`v2.3.0`)**;
+they pin `alloy-rpc-types` and `alloy-rpc-types-engine` at `=2.0.5` because reth
+v2.3.0 does not compile against a newer alloy. Bumping reth means bumping the tag
+in `reth-rex`, teaching it to emit `rex-wire`, and deleting `rex-bridge`.
 
-The locks are committed and `--locked` is the intended way to build: every reth
-dependency is a **git tag pin (`v2.3.0`)**, so the lock is the only thing making
-the build reproducible. Bumping reth means bumping the tag in all three manifests
-that depend on it — `reth-rex`, `rex-cons`, `rex-sim` — and regenerating each lock
-together.
+`rex-sim`'s own lock builds the `revm-43` feature. `revm-40` builds from a
+consumer whose lock holds `alloy-eip7928` at 0.4.5 or older, which is what a
+reth v2.3.0 tree resolves to.
 
 Tests are offline and fast:
 
 ```bash
-cd crates/rex-sim && cargo test          # 63 tests, no node required
+cd crates/rex-sim && cargo test --features revm-43    # 63 tests, no node required
 ```
 
 Requirements: Rust 1.85+ (edition 2024; the Docker build uses 1.93),
@@ -197,7 +223,8 @@ Dependency edges are the only thing tying the crates together:
 
 ```
 exex-proto ──┬──► reth-rex     (node binary)
-             └──► rex-cons ──► rex-sim
+             ├──► rex-bridge ◄── rex-wire
+             └──► rex-cons   ◄── rex-wire ──► rex-sim
 provider-ext (independent)
 ```
 

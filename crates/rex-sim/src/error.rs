@@ -29,8 +29,13 @@ pub enum SimError {
     },
     #[error("block {0} not found")]
     BlockNotFound(u64),
+    #[error("block {number} of the stream does not decode")]
+    Block {
+        number: u64,
+        source: alloy_rlp::Error,
+    },
     #[error("rpc transport error")]
     Rpc(#[from] alloy_provider::transport::TransportError),
 }
 
-impl reth_revm::revm::database_interface::DBErrorMarker for SimError {}
+impl revm_database_interface::DBErrorMarker for SimError {}

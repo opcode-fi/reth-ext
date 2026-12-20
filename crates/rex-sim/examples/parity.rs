@@ -3,27 +3,27 @@ use std::fs::File;
 use std::io::Write;
 use std::sync::Arc;
 
-use alloy_consensus::Transaction;
-use alloy_consensus::{TxReceipt, Typed2718, transaction::Recovered};
-use alloy_eips::eip4895::Withdrawals;
+use alloy_consensus::{Header, Sealed, Transaction, TxEnvelope, Typed2718, transaction::Recovered};
+use alloy_eips::eip1559::BaseFeeParams;
+use alloy_eips::eip2718::Decodable2718;
+use alloy_eips::eip7840::BlobParams;
+use alloy_eips::eip7892::BlobScheduleBlobParams;
+use alloy_evm::eth::NextEvmEnvAttributes;
+use alloy_evm::{EvmEnv, FromRecoveredTx};
+use alloy_hardforks::EthereumChainHardforks;
+use alloy_hardforks::ethereum::mainnet::{MAINNET_BPO1_TIMESTAMP, MAINNET_BPO2_TIMESTAMP};
+use alloy_primitives::{Address, B256, Bytes};
 use alloy_provider::{Provider, ProviderBuilder};
 use alloy_rpc_types::{
     AccessList, BlockId, TransactionRequest,
     simulate::{SimBlock, SimulatePayload},
 };
 use parking_lot::RwLock;
-use reth_ethereum_primitives::Receipt;
-use reth_ethereum_primitives::TransactionSigned;
-use reth_evm::{ConfigureEvm, NextBlockEnvAttributes};
-use reth_evm_ethereum::EthEvmConfig;
-use reth_primitives_traits::SealedHeader;
-use reth_revm::revm::primitives::Bytes;
-use reth_revm::revm::primitives::{Address, B256};
-use reth_revm::{Context, ExecuteEvm, MainBuilder, MainContext};
-use reth_tracing::tracing::{debug, warn};
-use reth_tracing::{RethTracer, Tracer, tracing::info};
-use rex_cons::ExExNotification;
+use revm::context::TxEnv;
+use revm::{Context, ExecuteEvm, MainBuilder, MainContext};
 use rex_sim::RexSim;
+use rex_wire::{Notification, Receipt};
+use tracing::{debug, info, warn};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ParityMode {
@@ -273,30 +273,17 @@ const DEFAULT_RPC_ENDPOINT: &str = "http://127.0.0.1:8545";
 #[derive(Clone)]
 struct BlockTxs {
     block: u64,
-    txs: Vec<Recovered<TransactionSigned>>,
+    txs: Vec<Recovered<TxEnvelope>>,
 }
 
 type LatestBlockTxs = Arc<RwLock<Option<BlockTxs>>>;
 
-fn build_next_block_attributes(
-    header: &SealedHeader,
-    withdrawals: Option<Withdrawals>,
-) -> NextBlockEnvAttributes {
-    NextBlockEnvAttributes {
+fn build_next_block_attributes(header: &Sealed<Header>) -> NextEvmEnvAttributes {
+    NextEvmEnvAttributes {
         timestamp: header.timestamp + 12,
-
         suggested_fee_recipient: Address::ZERO,
-
         prev_randao: header.mix_hash,
-
         gas_limit: header.gas_limit,
-
-        parent_beacon_block_root: header.parent_beacon_block_root,
-
-        withdrawals,
-
-        extra_data: Bytes::new(),
-
         slot_number: None,
     }
 }
@@ -331,7 +318,7 @@ fn get_selector(input: &Bytes) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    let _ = RethTracer::new().init();
+    tracing_subscriber::fmt::init();
 
     let args: Vec<String> = std::env::args().collect();
     let rex_endpoint = args
@@ -367,13 +354,21 @@ async fn main() {
     let latest_txs_writer = latest_txs.clone();
     tokio::spawn(async move {
         while let Some(notification) = canon_rx_txs.recv().await {
-            if let ExExNotification::ChainCommitted { new } = notification
-                && let Some(block) = new.blocks().values().last()
-            {
-                let block_num = block.header().number;
+            if let Notification::Committed { new } = notification {
+                let block_num = new.tip.number;
 
-                let txs: Vec<Recovered<TransactionSigned>> =
-                    block.clone_transactions_recovered().collect();
+                let txs: Vec<Recovered<TxEnvelope>> = new
+                    .tip
+                    .transactions
+                    .iter()
+                    .map(|transaction| {
+                        Recovered::new_unchecked(
+                            TxEnvelope::decode_2718(&mut transaction.raw.as_ref())
+                                .expect("stream transaction decodes"),
+                            transaction.sender,
+                        )
+                    })
+                    .collect();
 
                 *latest_txs_writer.write() = Some(BlockTxs {
                     block: block_num,
@@ -388,7 +383,11 @@ async fn main() {
     let block = ready_rx.await.expect("Ready signal failed");
     info!(target: "parity", block = block, "RexSim ready");
 
-    let evm_config = EthEvmConfig::mainnet();
+    let chain_spec = EthereumChainHardforks::mainnet();
+    let blob_schedule = BlobScheduleBlobParams::mainnet().with_scheduled([
+        (MAINNET_BPO1_TIMESTAMP, BlobParams::bpo1()),
+        (MAINNET_BPO2_TIMESTAMP, BlobParams::bpo2()),
+    ]);
 
     let mut report = ParityReport {
         parity_mode: Some(parity_mode),
@@ -452,10 +451,22 @@ async fn main() {
             continue;
         }
 
-        let attributes = build_next_block_attributes(header, snapshot.withdrawals.clone());
-        let evm_env = evm_config
-            .next_evm_env(header.header(), &attributes)
-            .expect("EthEvmConfig::next_evm_env is infallible");
+        let attributes = build_next_block_attributes(header);
+        let evm_env = EvmEnv::for_eth_next_block(
+            header.inner(),
+            attributes,
+            header
+                .next_block_base_fee(BaseFeeParams::ethereum())
+                .unwrap_or_default(),
+            &chain_spec,
+            1,
+            Some(
+                blob_schedule
+                    .active_scheduled_params_at_timestamp(header.timestamp + 12)
+                    .copied()
+                    .unwrap_or(blob_schedule.osaka),
+            ),
+        );
 
         let mut success_count = 0;
         let mut revert_count = 0;
@@ -507,7 +518,7 @@ async fn main() {
                 .with_block(evm_env.block_env.clone())
                 .build_mainnet();
 
-            let mut tx_env = evm_config.tx_env(tx);
+            let mut tx_env = TxEnv::from_recovered_tx(tx.inner(), tx.signer());
             tx_env.nonce = last_nonce[&tx_env.caller] + 1;
 
             if tx_env.gas_price < basefee as u128 {
@@ -519,7 +530,7 @@ async fn main() {
             let result = evm.transact(tx_env);
 
             let expected_receipt: &Receipt = &receipts[i];
-            let expected_success = expected_receipt.status();
+            let expected_success = expected_receipt.success;
 
             match result {
                 Ok(result) => {

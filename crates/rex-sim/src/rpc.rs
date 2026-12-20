@@ -1,10 +1,10 @@
 use std::time::Duration;
 
+use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256};
 use alloy_provider::{Provider, ProviderBuilder};
 use alloy_rpc_types::BlockNumberOrTag;
-use reth_revm::revm::primitives::{Address, B256, Bytes, KECCAK_EMPTY, U256, keccak256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
-use reth_tracing::tracing::{debug, warn};
+use revm_state::{AccountInfo, Bytecode};
+use tracing::{debug, warn};
 
 use crate::error::SimError;
 
@@ -104,7 +104,7 @@ impl RpcClient {
         )?;
 
         let code_hash = if code.is_empty() {
-            KECCAK_EMPTY
+            KECCAK256_EMPTY
         } else {
             keccak256(&code)
         };
@@ -161,7 +161,7 @@ impl RpcClient {
             })?;
 
         let actual_hash = if code.is_empty() {
-            KECCAK_EMPTY
+            KECCAK256_EMPTY
         } else {
             keccak256(&code)
         };

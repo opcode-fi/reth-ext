@@ -11,7 +11,8 @@ separate things, and the split matters:
 - **Payload source: `ctx.provider().canonical_state_stream()`.** Every
   `CanonStateNotification::{Commit, Reorg}` is converted to an
   `ExExNotification`, bincode-encoded through
-  `reth_exex_types::serde_bincode_compat`, and pushed to a
+  `reth_exex_types::serde_bincode_compat` (`rex-bridge` turns that into
+  `rex-wire` frames for 0.2 consumers), and pushed to a
   `broadcast::channel(32)` that the gRPC service subscribes to per client.
 - **Watermark: `ctx.notifications`.** The ExEx's own notification stream is
   consumed only to call `send_finished_height`, which lets reth prune the ExEx
@@ -31,7 +32,7 @@ timeout on both ends.
 `rex-cons` owns the reconnect logic so callers never see the seam:
 
 - `subscribe()` spawns a dedicated `rex-cons` thread that owns the async
-  connection and hands `ExExNotification`s out over an `mpsc::channel(64)`.
+  connection and hands `rex_wire::Notification`s out over an `mpsc::channel(64)`.
 - Connection failures retry with exponential backoff, 1s doubling to 30s.
 - A **decode** failure logs and skips that one message rather than tearing down
   the stream.

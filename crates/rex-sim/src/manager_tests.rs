@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256};
 use crossbeam_channel::Receiver as Replies;
-use reth_revm::revm::primitives::{Address, B256, Bytes, KECCAK_EMPTY, U256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
+use revm_state::{AccountInfo, Bytecode};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::SimError;
@@ -272,7 +272,7 @@ impl BlockHashHarness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn account_cache_hit_skips_rpc() {
     let rpc = MockRpc::new();
-    rpc.set_account(addr(1), Some(info(10, KECCAK_EMPTY)));
+    rpc.set_account(addr(1), Some(info(10, KECCAK256_EMPTY)));
     let h = AccountHarness::spawn(Arc::clone(&rpc), cfg(4, 5_000));
 
     let first = h.get(addr(1), 100, hash(1)).recv_timeout(RECV).unwrap();
@@ -398,7 +398,7 @@ async fn account_none_result_is_not_cached() {
 async fn account_inflight_returns_to_zero_so_flush_does_not_wait() {
     let rpc = MockRpc::new();
     for n in 1..=8u64 {
-        rpc.set_account(addr(n), Some(info(n, KECCAK_EMPTY)));
+        rpc.set_account(addr(n), Some(info(n, KECCAK256_EMPTY)));
     }
     let h = AccountHarness::spawn(Arc::clone(&rpc), cfg(4, 5_000));
 

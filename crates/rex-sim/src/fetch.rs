@@ -1,6 +1,6 @@
+use alloy_primitives::{Address, B256, U256};
 use crossbeam_channel::Sender;
-use reth_revm::revm::primitives::{Address, B256, U256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
+use revm_state::{AccountInfo, Bytecode};
 
 use crate::error::SimError;
 

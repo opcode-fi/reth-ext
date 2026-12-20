@@ -1,3 +1,15 @@
+#[cfg(not(any(feature = "revm-40", feature = "revm-43")))]
+compile_error!("enable exactly one of the features revm-40 and revm-43");
+
+#[cfg(feature = "revm-40")]
+extern crate revm_database_interface_12 as revm_database_interface;
+#[cfg(feature = "revm-43")]
+extern crate revm_database_interface_43 as revm_database_interface;
+#[cfg(feature = "revm-40")]
+extern crate revm_state_12 as revm_state;
+#[cfg(feature = "revm-43")]
+extern crate revm_state_43 as revm_state;
+
 pub mod artifacts;
 pub mod changeset;
 pub mod error;
@@ -15,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alloy_primitives::Log;
-use rex_cons::ExExNotification;
+use rex_wire::Notification;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use error::{FetchKind, SimError};
@@ -35,7 +47,7 @@ pub type StateUpdateSender = watch::Sender<StateUpdate>;
 #[derive(Clone, Debug, Default)]
 pub struct StateUpdate {
     pub block: u64,
-    pub block_hash: reth_revm::revm::primitives::B256,
+    pub block_hash: alloy_primitives::B256,
     pub generation: u64,
 }
 
@@ -151,7 +163,7 @@ impl RexSim {
 
     pub fn spawn(
         &mut self,
-        canon_rx: mpsc::Receiver<ExExNotification>,
+        canon_rx: mpsc::Receiver<Notification>,
     ) -> (Arc<StaticState>, ReadySignal, StateUpdateReceiver) {
         let rpc = RpcClient::new(
             &self.rpc_endpoint,

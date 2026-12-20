@@ -1,0 +1,30 @@
+# Build context is the repo root:
+#   docker build -f deploy/Dockerfile.bridge -t rex-bridge .
+FROM rust:1.93.0-bookworm AS builder
+
+RUN apt-get update && apt-get install -y \
+    libclang-dev \
+    pkg-config \
+    libssl-dev \
+    protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+
+COPY crates/exex-proto ./crates/exex-proto
+COPY crates/rex-wire ./crates/rex-wire
+COPY crates/rex-bridge ./crates/rex-bridge
+
+WORKDIR /build/crates/rex-bridge
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /build/crates/rex-bridge/target/release/rex-bridge /usr/local/bin/rex-bridge
+
+ENTRYPOINT ["/usr/local/bin/rex-bridge"]

@@ -1,46 +1,47 @@
 [package]
 name = "rex-sim"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "In-memory, lazily-hydrated revm DatabaseRef kept at chain tip by reth-rex notifications"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/opcode-fi/reth-ext"
 
+[features]
+revm-40 = ["dep:revm-state-12", "dep:revm-database-interface-12"]
+revm-43 = ["dep:revm-state-43", "dep:revm-database-interface-43"]
+
 [dependencies]
-
-rex-cons = { path = "../rex-cons" }
-
-reth-revm = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-evm = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-evm-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-execution-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-exex-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0", features = ["serde", "serde-bincode-compat"] }
-reth-ethereum-primitives = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
-reth-primitives-traits = "0.4.2"
-
-bincode = "1"
-serde = { version = "1", features = ["derive"] }
-
+rex-wire = { path = "../rex-wire" }
+revm-state-12 = { package = "revm-state", version = "12", optional = true }
+revm-database-interface-12 = { package = "revm-database-interface", version = "12", optional = true }
+revm-state-43 = { package = "revm-state", version = "43", optional = true }
+revm-database-interface-43 = { package = "revm-database-interface", version = "43", optional = true }
+tracing = "0.1"
 alloy-consensus = "2"
 alloy-eips = "2"
 alloy-primitives = "1"
 alloy-provider = "2"
+alloy-rlp = "0.3"
+alloy-rpc-types = "2"
 alloy-transport-http = "2"
-alloy-rpc-types = "=2.0.5"
-alloy-rpc-types-engine = "=2.0.5"
-
 tokio = { version = "1", features = ["full"] }
-
 arc-swap = "1"
 crossbeam-channel = "0.5"
-
 thiserror = "2"
+serde = { version = "1", features = ["derive"] }
 rand = "0.8"
 url = "2"
 parking_lot = "0.12"
 eyre = "0.6"
 hashbrown = "0.15"
+
+[dev-dependencies]
+alloy-primitives = { version = "1", features = ["rand"] }
+revm = { version = "43", default-features = false, features = ["std", "optional_balance_check", "optional_no_base_fee"] }
+alloy-evm = "0.39"
+alloy-hardforks = "0.4"
+rex-cons = { path = "../rex-cons" }
+tracing-subscriber = "0.3"
 
 [[example]]
 name = "bench_db"

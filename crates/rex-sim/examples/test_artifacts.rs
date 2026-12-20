@@ -2,12 +2,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reth_tracing::{RethTracer, Tracer};
-use rex_cons::ExExNotification;
 use rex_sim::artifacts::{list_commit_blocks, list_reorgs, load_commit, load_reorg};
 use rex_sim::changeset::{FlushHandles, run_changeset_manager};
 use rex_sim::fetch::{AccountCache, BlockHashCache, CodeCache, FetchConfig, StorageCache};
 use rex_sim::state::{FetchChannels, StateSnapshot, StaticState};
+use rex_wire::Notification;
 use tokio::sync::{mpsc, oneshot};
 
 type DummyFlushHandles = (
@@ -53,7 +52,7 @@ async fn run_dummy_flush_responder(
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
-    let _ = RethTracer::new().init()?;
+    tracing_subscriber::fmt::init();
 
     let args: Vec<String> = std::env::args().collect();
     let artifacts_dir = args
@@ -273,17 +272,9 @@ async fn test_reorg(
     println!("  Sending reorg notification...");
     let reorg_notification = load_reorg(artifacts_dir, old_start, old_end, new_start, new_end)?;
 
-    if let ExExNotification::ChainReorged { old, new } = &reorg_notification {
-        println!(
-            "    Old chain tip: {} ({})",
-            old.tip().header().number,
-            old.tip().hash()
-        );
-        println!(
-            "    New chain tip: {} ({})",
-            new.tip().header().number,
-            new.tip().hash()
-        );
+    if let Notification::Reorged { old, new } = &reorg_notification {
+        println!("    Old chain tip: {} ({})", old.tip.number, old.tip.hash);
+        println!("    New chain tip: {} ({})", new.tip.number, new.tip.hash);
     }
 
     notif_tx.send(reorg_notification).await?;

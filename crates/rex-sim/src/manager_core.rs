@@ -4,10 +4,10 @@ use std::hash::Hash;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy_primitives::B256;
 use hashbrown::HashMap;
-use reth_revm::revm::primitives::B256;
-use reth_tracing::tracing::warn;
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use tracing::warn;
 
 use crate::error::SimError;
 use crate::fetch::{FetchConfig, FetchMessage};

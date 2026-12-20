@@ -2,11 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use alloy_primitives::{Address, U256};
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
-use reth_revm::DatabaseRef;
-use reth_revm::revm::primitives::{Address, U256};
-use reth_tracing::{RethTracer, Tracer};
+use revm::DatabaseRef;
 use rex_sim::RexSim;
 
 const KNOWN_CONTRACTS: &[&str] = &[
@@ -153,7 +152,7 @@ impl Stats {
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
-    let _ = RethTracer::new().init()?;
+    tracing_subscriber::fmt::init();
 
     let args: Vec<String> = std::env::args().collect();
     let rpc_endpoint = args

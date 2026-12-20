@@ -1,0 +1,36 @@
+[package]
+name = "rex-bridge"
+version = "0.2.0"
+edition = "2024"
+description = "Re-serves the reth v2.3.0 bincode stream of reth-rex in the rex-wire layout"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/opcode-fi/reth-ext"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rex-bridge"
+path = "src/main.rs"
+
+[dependencies]
+exex-proto = { path = "../exex-proto" }
+rex-wire = { path = "../rex-wire" }
+reth-exex-types = { git = "https://github.com/paradigmxyz/reth.git", features = [
+    "serde",
+    "serde-bincode-compat",
+], tag = "v2.3.0" }
+reth-execution-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+reth-ethereum-primitives = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.3.0" }
+alloy-rpc-types = "=2.0.5"
+alloy-rpc-types-engine = "=2.0.5"
+alloy-eips = "2"
+alloy-primitives = "1"
+alloy-rlp = "0.3"
+bincode = "1"
+eyre = "0.6"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tonic = "0.11"

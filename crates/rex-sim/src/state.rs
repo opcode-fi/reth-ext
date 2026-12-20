@@ -4,16 +4,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use alloy_consensus::{Header, Sealed};
 use alloy_eips::eip4895::Withdrawals;
+use alloy_primitives::{Address, B256, U256};
 use arc_swap::ArcSwap;
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use reth_ethereum_primitives::Receipt;
-use reth_primitives_traits::SealedHeader;
-use reth_revm::DatabaseRef;
-use reth_revm::revm::primitives::{Address, B256, U256};
-use reth_revm::revm::state::{AccountInfo, Bytecode};
-use reth_tracing::tracing::{error, warn};
+use revm_database_interface::DatabaseRef;
+use revm_state::{AccountInfo, Bytecode};
+use rex_wire::Receipt;
 use tokio::sync::mpsc;
+use tracing::{error, warn};
 
 use crate::error::{FetchKind, SimError};
 use crate::fetch::{
@@ -40,7 +40,7 @@ pub struct BlockChangedAccounts {
 pub struct StateSnapshot {
     pub block: u64,
     pub block_hash: B256,
-    pub header: Option<SealedHeader>,
+    pub header: Option<Sealed<Header>>,
     pub withdrawals: Option<Withdrawals>,
     pub accounts: HashMap<Address, AccountInfo>,
     pub code: HashMap<B256, Bytecode>,
@@ -152,7 +152,7 @@ impl StaticState {
         self.inner.load().block_hash
     }
 
-    pub fn header(&self) -> Option<SealedHeader> {
+    pub fn header(&self) -> Option<Sealed<Header>> {
         self.inner.load().header.clone()
     }
 

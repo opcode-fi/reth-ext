@@ -1,13 +1,13 @@
-use reth_revm::DatabaseRef;
-use reth_tracing::{RethTracer, Tracer, tracing::info};
+use revm::DatabaseRef;
 use rex_sim::RexSim;
+use tracing::info;
 
 const DEFAULT_REX_ENDPOINT: &str = "http://127.0.0.1:10000";
 const DEFAULT_RPC_ENDPOINT: &str = "http://127.0.0.1:8545";
 
 #[tokio::main]
 async fn main() {
-    let _ = RethTracer::new().init();
+    tracing_subscriber::fmt::init();
 
     let args: Vec<String> = std::env::args().collect();
     let rex_endpoint = args
