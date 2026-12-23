@@ -20,6 +20,7 @@ exec lighthouse bn \
   --execution-endpoint="$EXEC_ENDPOINT" \
   --execution-jwt="$JWT" \
   --disable-get-blobs \
+  --hot-hdiff-buffer-cache-size=8 \
   --checkpoint-sync-url=https://mainnet.checkpoint.sigp.io \
   --http \
   --http-address="$BIND" \

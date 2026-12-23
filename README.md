@@ -143,6 +143,11 @@ blob fetching. Lighthouse continues to retrieve data columns through consensus
 P2P for data availability. This trades the execution-layer shortcut for network
 traffic and potentially later data arrival.
 
+It also passes `--hot-hdiff-buffer-cache-size=8`. At the default of 1 Lighthouse
+rebuilds the base of each epoch's state diff from disk while it imports the first
+block of the epoch, and the execution client gets its new head only afterwards.
+Eight buffers hold the whole chain of bases, at roughly 350 MB each.
+
 To point the ExEx at an existing node instead, `reth-rex` takes the same CLI as
 `reth` — see `deploy/reth.sh`.
 
