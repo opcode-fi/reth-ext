@@ -1,99 +1,95 @@
+mod wire;
+
 use exex_proto::{
-    ExExNotification as ProtoExExNotification, SubscribeRequest,
+    ExExNotification as Frame, SubscribeRequest,
     remote_ex_ex_server::{RemoteExEx, RemoteExExServer},
 };
 use reth::{builder::NodeTypes, primitives::EthPrimitives, providers::CanonStateSubscriptions};
-use reth_exex::{ExExContext, ExExHead, ExExNotification};
-use reth_exex_types::serde_bincode_compat::ExExNotification as BincodeExExNotification;
+use reth_exex::{ExExContext, ExExHead};
 use reth_node_api::FullNodeComponents;
 use reth_node_ethereum::EthereumNode;
-use reth_tracing::tracing::info;
-use std::sync::Arc;
-use std::time::Duration;
+use reth_tracing::tracing::{error, info, warn};
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, transport::Server};
 
-struct ExExService {
-    notifications: Arc<broadcast::Sender<ExExNotification>>,
+const FRAME_BUFFER: usize = 256;
+const LISTEN: &str = "REX_LISTEN";
+
+struct RexService {
+    frames: broadcast::Sender<bytes::Bytes>,
 }
 
 #[tonic::async_trait]
-impl RemoteExEx for ExExService {
-    type SubscribeStream = ReceiverStream<Result<ProtoExExNotification, Status>>;
+impl RemoteExEx for RexService {
+    type SubscribeStream = ReceiverStream<Result<Frame, Status>>;
 
     async fn subscribe(
         &self,
         _request: Request<SubscribeRequest>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
         let (tx, rx) = mpsc::channel(1);
-        let mut notifications = self.notifications.subscribe();
-
+        let mut frames = self.frames.subscribe();
         tokio::spawn(async move {
-            while let Ok(notification) = notifications.recv().await {
-                let bincode_notification: BincodeExExNotification<'_, EthPrimitives> =
-                    (&notification).into();
-                let data = bincode::serialize(&bincode_notification).expect("failed to serialize");
-                let size_mb = data.len() as f64 / (1024.0 * 1024.0);
-
-                let proto_notification = ProtoExExNotification { data };
-                if tx.send(Ok(proto_notification)).await.is_err() {
-                    info!("Client disconnected");
-                    break;
+            loop {
+                match frames.recv().await {
+                    Ok(data) => {
+                        if tx.send(Ok(Frame { data: data.into() })).await.is_err() {
+                            info!(target: "reth-rex", "subscriber left");
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        warn!(target: "reth-rex", missed, "subscriber lagged, closing its stream");
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
-                info!(size_mb = format!("{:.2}", size_mb), "sent to client");
             }
         });
-
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 }
 
 async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthPrimitives>>>(
     mut ctx: ExExContext<Node>,
-    notifications: Arc<broadcast::Sender<ExExNotification>>,
+    frames: broadcast::Sender<bytes::Bytes>,
 ) -> eyre::Result<()> {
-    use tokio::select;
-
     let mut canon_stream = ctx.provider().canonical_state_stream();
 
     loop {
-        select! {
-
-            canon_result = canon_stream.next() => {
-                if let Some(canon_notif) = canon_result {
-                    let exex_notification = match canon_notif {
-                        reth::providers::CanonStateNotification::Commit { new } => {
-                            let tip = new.tip().number;
-                            info!(target: "reth-rex", block = tip, "canon commit");
-                            ExExNotification::ChainCommitted { new }
-                        }
-                        reth::providers::CanonStateNotification::Reorg { old, new } => {
-                            let old_tip = old.tip().number;
-                            let new_tip = new.tip().number;
-                            info!(target: "reth-rex", old_block = old_tip, new_block = new_tip, "canon reorg");
-                            ExExNotification::ChainReorged { old, new }
-                        }
-                    };
-                    let _ = notifications.send(exex_notification);
+        tokio::select! {
+            Some(notification) = canon_stream.next() => {
+                if frames.receiver_count() == 0 {
+                    continue;
+                }
+                let began = Instant::now();
+                let tip = notification.tip_checked().map(|block| block.number);
+                match wire::frame(&notification) {
+                    Ok(frame) => {
+                        info!(
+                            target: "reth-rex",
+                            block = ?tip,
+                            bytes = frame.len(),
+                            micros = began.elapsed().as_micros() as u64,
+                            subscribers = frames.receiver_count(),
+                            "framed"
+                        );
+                        let _ = frames.send(frame.into());
+                    }
+                    Err(error) => {
+                        error!(target: "reth-rex", block = ?tip, %error, "notification dropped")
+                    }
                 }
             }
-
-            exex_result = futures_util::TryStreamExt::try_next(&mut ctx.notifications) => {
-                match exex_result {
-                    Ok(Some(notification)) => {
-                        if let Some(ch) = notification.committed_chain() {
-                            ctx.send_finished_height(ch.tip().num_hash())?;
-                        }
-                    }
-                    Ok(None) => {
-                        info!(target: "reth-rex", "ExEx notification stream ended");
-                        break;
-                    }
-                    Err(e) => {
-                        info!(target: "reth-rex", %e, "ExEx notification stream error");
-                        break;
-                    }
+            notification = futures_util::TryStreamExt::try_next(&mut ctx.notifications) => {
+                let Some(notification) = notification? else {
+                    break;
+                };
+                if let Some(chain) = notification.committed_chain() {
+                    ctx.send_finished_height(chain.tip().num_hash())?;
                 }
             }
         }
@@ -103,25 +99,28 @@ async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthP
 }
 
 fn main() -> eyre::Result<()> {
-    reth::cli::Cli::parse_args().run(|builder, _| async move {
-        let notifications = Arc::new(broadcast::channel(32).0);
+    let listen: SocketAddr = std::env::var(LISTEN)
+        .unwrap_or_else(|_| "[::]:10000".to_string())
+        .parse()?;
+    reth::cli::Cli::parse_args().run(async move |builder, _| {
+        let frames = broadcast::channel(FRAME_BUFFER).0;
 
         let server = Server::builder()
             .http2_keepalive_interval(Some(Duration::from_secs(300)))
             .http2_keepalive_timeout(Some(Duration::from_secs(60)))
-            .add_service(RemoteExExServer::new(ExExService {
-                notifications: notifications.clone(),
+            .add_service(RemoteExExServer::new(RexService {
+                frames: frames.clone(),
             }))
-            .serve("[::]:10000".parse().unwrap());
+            .serve(listen);
 
         let handle = builder
             .node(EthereumNode::default())
-            .install_exex("reth-rex-ext", |mut ctx| async move {
+            .install_exex("reth-rex-ext", async move |mut ctx| {
                 ctx.set_notifications_with_head(ExExHead::new(ctx.head));
                 ctx.send_finished_height(ctx.head)?;
-                Ok(remote_exex(ctx, notifications))
+                Ok(remote_exex(ctx, frames))
             })
-            .launch()
+            .launch_with_debug_capabilities()
             .await?;
 
         handle

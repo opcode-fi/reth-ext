@@ -1,19 +1,22 @@
 # Build context is the repo root:
 #   docker build -f deploy/Dockerfile.reth -t reth-rex .
-FROM rust:1.93.0-bookworm AS builder
+FROM rust:1.100.1-bookworm AS builder
 
 RUN apt-get update && apt-get install -y \
     libclang-dev \
     pkg-config \
     libssl-dev \
     protobuf-compiler \
+    m4 \
+    cmake \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
-# reth-rex depends on ../exex-proto, so both crate dirs keep their relative layout.
+# reth-rex depends on ../exex-proto and ../rex-wire, so the crate dirs keep their relative layout.
 # `target/` is excluded by .dockerignore.
 COPY crates/exex-proto ./crates/exex-proto
+COPY crates/rex-wire ./crates/rex-wire
 COPY crates/reth-rex ./crates/reth-rex
 
 WORKDIR /build/crates/reth-rex
