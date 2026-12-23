@@ -8906,6 +8906,7 @@ name = "reth-rex"
 version = "0.4.0"
 dependencies = [
  "alloy-eips",
+ "alloy-primitives",
  "alloy-rlp",
  "bytes",
  "exex-proto",

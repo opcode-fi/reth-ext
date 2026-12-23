@@ -1,34 +1,48 @@
 use alloy_eips::eip2718::Encodable2718;
+use alloy_primitives::{B256, Bytes, KECCAK256_EMPTY};
 use reth::primitives::EthPrimitives;
-use reth::providers::CanonStateNotification;
+use reth::providers::{CanonStateNotification, ProviderError, StateProviderFactory};
 use reth_execution_types::Chain;
 use rex_wire::{
     Account, AccountChange, Block, Contract, Log, Notification, Receipt, Transaction, WireError,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
     #[error(transparent)]
     Wire(#[from] WireError),
+    #[error(transparent)]
+    State(#[from] ProviderError),
     #[error("chain with no blocks")]
     EmptyChain,
 }
 
-pub fn frame(notification: &CanonStateNotification<EthPrimitives>) -> Result<Vec<u8>, FrameError> {
+pub fn frame(
+    notification: &CanonStateNotification<EthPrimitives>,
+    state: &impl StateProviderFactory,
+) -> Result<Vec<u8>, FrameError> {
     let notification = match notification {
-        CanonStateNotification::Commit { new } => Notification::Committed { new: chain(new)? },
+        CanonStateNotification::Commit { new } => Notification::Committed {
+            new: chain(new, state)?,
+        },
         CanonStateNotification::Reorg { old, new } if new.is_empty() => {
-            Notification::Reverted { old: chain(old)? }
+            Notification::Reverted {
+                old: chain(old, state)?,
+            }
         }
         CanonStateNotification::Reorg { old, new } => Notification::Reorged {
-            old: chain(old)?,
-            new: chain(new)?,
+            old: chain(old, state)?,
+            new: chain(new, state)?,
         },
     };
     Ok(notification.encode()?)
 }
 
-fn chain(chain: &Chain<EthPrimitives>) -> Result<Box<rex_wire::Chain>, FrameError> {
+fn chain(
+    chain: &Chain<EthPrimitives>,
+    state: &impl StateProviderFactory,
+) -> Result<Box<rex_wire::Chain>, FrameError> {
     let mut earlier: Vec<Block> = chain
         .blocks_and_receipts()
         .map(|(block, receipts)| Block {
@@ -75,24 +89,38 @@ fn chain(chain: &Chain<EthPrimitives>) -> Result<Box<rex_wire::Chain>, FrameErro
 
     let bundle = chain.execution_outcome().state();
 
-    let mut contracts: Vec<Contract> = bundle
+    let mut codes: BTreeMap<B256, Bytes> = bundle
         .contracts
         .iter()
-        .map(|(code_hash, code)| Contract {
-            code_hash: *code_hash,
-            code: code.original_bytes(),
-        })
-        .chain(bundle.state().values().filter_map(|account| {
-            let info = account.info.as_ref()?;
-            let code = info.code.as_ref()?;
-            Some(Contract {
-                code_hash: info.code_hash,
-                code: code.original_bytes(),
-            })
-        }))
+        .map(|(code_hash, code)| (*code_hash, code.original_bytes()))
         .collect();
-    contracts.sort_unstable_by_key(|contract| contract.code_hash);
-    contracts.dedup_by_key(|contract| contract.code_hash);
+    let mut unsent = BTreeSet::new();
+    for info in bundle
+        .state()
+        .values()
+        .filter_map(|account| account.info.as_ref())
+        .filter(|info| info.code_hash != KECCAK256_EMPTY)
+    {
+        match &info.code {
+            Some(code) => {
+                codes
+                    .entry(info.code_hash)
+                    .or_insert_with(|| code.original_bytes());
+            }
+            None => {
+                unsent.insert(info.code_hash);
+            }
+        }
+    }
+    unsent.retain(|code_hash| !codes.contains_key(code_hash));
+    if !unsent.is_empty() {
+        let latest = state.latest()?;
+        for code_hash in unsent {
+            if let Some(code) = latest.bytecode_by_hash(&code_hash)? {
+                codes.insert(code_hash, code.original_bytes());
+            }
+        }
+    }
 
     let mut accounts: Vec<AccountChange> = bundle
         .state()
@@ -122,6 +150,9 @@ fn chain(chain: &Chain<EthPrimitives>) -> Result<Box<rex_wire::Chain>, FrameErro
         earlier,
         tip,
         accounts,
-        contracts,
+        contracts: codes
+            .into_iter()
+            .map(|(code_hash, code)| Contract { code_hash, code })
+            .collect(),
     }))
 }

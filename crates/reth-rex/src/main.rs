@@ -4,7 +4,11 @@ use exex_proto::{
     ExExNotification as Frame, SubscribeRequest,
     remote_ex_ex_server::{RemoteExEx, RemoteExExServer},
 };
-use reth::{builder::NodeTypes, primitives::EthPrimitives, providers::CanonStateSubscriptions};
+use reth::{
+    builder::NodeTypes,
+    primitives::EthPrimitives,
+    providers::{CanonStateNotification, CanonStateSubscriptions},
+};
 use reth_exex::{ExExContext, ExExHead};
 use reth_node_api::FullNodeComponents;
 use reth_node_ethereum::EthereumNode;
@@ -58,16 +62,29 @@ async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthP
     frames: broadcast::Sender<bytes::Bytes>,
 ) -> eyre::Result<()> {
     let mut canon_stream = ctx.provider().canonical_state_stream();
+    let mut last_tip = None;
 
     loop {
         tokio::select! {
             Some(notification) = canon_stream.next() => {
+                let first = match &notification {
+                    CanonStateNotification::Commit { new } => new.first(),
+                    CanonStateNotification::Reorg { old, .. } => old.first(),
+                };
+                let parent = first.parent_num_hash();
+                if let CanonStateNotification::Commit { .. } = &notification
+                    && let Some(last_tip) = last_tip
+                    && last_tip != parent
+                {
+                    warn!(target: "reth-rex", ?last_tip, ?parent, "gap between notifications");
+                }
+                last_tip = Some(notification.tip_checked().map_or(parent, |block| block.num_hash()));
                 if frames.receiver_count() == 0 {
                     continue;
                 }
                 let began = Instant::now();
                 let tip = notification.tip_checked().map(|block| block.number);
-                match wire::frame(&notification) {
+                match wire::frame(&notification, ctx.provider()) {
                     Ok(frame) => {
                         info!(
                             target: "reth-rex",
