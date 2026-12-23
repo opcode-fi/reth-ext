@@ -19,10 +19,14 @@ exec lighthouse bn \
   --datadir="$DATADIR" \
   --execution-endpoint="$EXEC_ENDPOINT" \
   --execution-jwt="$JWT" \
+  --disable-get-blobs \
   --checkpoint-sync-url=https://mainnet.checkpoint.sigp.io \
   --http \
   --http-address="$BIND" \
   --http-port=5052 \
   --http-allow-origin=* \
+  --metrics \
+  --metrics-address="$BIND" \
+  --metrics-port=5054 \
   --port=9000 \
   --quic-port=9002
