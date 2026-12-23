@@ -9,19 +9,18 @@ How the pieces actually work, and the invariants they hold. Read
 separate things, and the split matters:
 
 - **Payload source: `ctx.provider().canonical_state_stream()`.** Every
-  `CanonStateNotification::{Commit, Reorg}` is converted to an
-  `ExExNotification`, bincode-encoded through
-  `reth_exex_types::serde_bincode_compat` (`rex-bridge` turns that into
-  `rex-wire` frames for 0.2 consumers), and pushed to a
-  `broadcast::channel(32)` that the gRPC service subscribes to per client.
+  `CanonStateNotification::{Commit, Reorg}` is encoded once as a `rex-wire`
+  frame and pushed to a `broadcast::channel(256)` that the gRPC service
+  subscribes to per client. Nothing is encoded while nobody listens. A reorg
+  whose new chain is empty goes out as `Reverted`.
 - **Watermark: `ctx.notifications`.** The ExEx's own notification stream is
   consumed only to call `send_finished_height`, which lets reth prune the ExEx
   WAL. Nothing is forwarded from it.
 
 Using the canonical stream rather than the ExEx stream is what keeps latency at
 "the moment the node committed" instead of "after the WAL round trip". The cost
-is that a slow client can fall off the back of the broadcast channel — 32 blocks
-of slack on mainnet, ~6 minutes.
+is that a slow client can fall off the back of the broadcast channel — 256 blocks
+of slack on mainnet, ~51 minutes. Its stream is closed then, and it reconnects.
 
 The proto is one `bytes` field ([`exex.proto`](../crates/exex-proto/proto/exex.proto)).
 Both sides set `max_encoding_message_size`/`max_decoding_message_size` to
@@ -191,7 +190,7 @@ porting to a faster chain:
 | constant | where | mainnet (12s) | BSC (3s) |
 | --- | --- | --- | --- |
 | `RECEIPTS_HISTORY_DEPTH = 64` | `rex-sim/src/state.rs` | 12.8 min | 3.2 min |
-| `broadcast::channel(32)` | `reth-rex/src/main.rs` | 6.4 min of client slack | 1.6 min |
+| `FRAME_BUFFER = 256` | `reth-rex/src/main.rs` | 51 min of client slack | 12.8 min |
 
 ## 8. Testing
 

@@ -37,14 +37,14 @@ after that comes from the stream.
 
 | crate | what it is |
 | --- | --- |
-| [`reth-rex`](crates/reth-rex) | A reth node binary — stock `EthereumNode`, plus one ExEx that forwards every `CanonStateNotification` (commit and reorg) as a bincode blob over a gRPC stream on `:10000`. 136 lines. |
+| [`reth-rex`](crates/reth-rex) | A reth node binary — stock `EthereumNode`, plus one ExEx that forwards every `CanonStateNotification` (commit and reorg) as a `rex-wire` frame over a gRPC stream on `:10000`; `REX_LISTEN` moves the port. |
 | [`exex-proto`](crates/exex-proto) | The protobuf service both sides speak. One rpc, one message, one `bytes` field. |
 | [`rex-cons`](crates/rex-cons) | The client. `subscribe(endpoint, handle) -> mpsc::Receiver<ExExNotification>` on a dedicated thread, with exponential-backoff reconnect and mid-stream decode-error recovery. |
 | [`rex-sim`](crates/rex-sim) | The state layer. Keeps a `StateSnapshot` at chain tip by applying each notification's `ExecutionOutcome`, hydrates whatever it has never seen from the node's RPC, and exposes it as a `revm::DatabaseRef`. |
 | [`provider-ext`](crates/provider-ext) | Small alloy conveniences used alongside the above: `call_sol` / `call_raw` on any `Provider`, plus two async cache helpers. Independent of the rest. |
 
 | [`rex-wire`](crates/rex-wire) | The stream format since 0.2: blocks (header RLP, raw transactions with sender, receipts) and the account, storage and code changes, in a layout built only from `alloy-primitives`. A `u32` format tag leads every frame. |
-| [`rex-bridge`](crates/rex-bridge) | Reads the bincode stream of a `reth-rex` built on reth v2.3.0 and re-serves it as `rex-wire` frames on another port. It exists until `reth-rex` emits `rex-wire` itself. |
+| [`rex-bridge`](crates/rex-bridge) | Reads the bincode stream of a `reth-rex` built on reth v2.3.0 and re-serves it as `rex-wire` frames on another port. `reth-rex` emits `rex-wire` itself since 0.4, so only a node still on the older build needs the bridge. |
 
 `reth-rex` and `rex-cons` are deliberately tiny and boring. The substance is in
 `rex-sim` — see [docs/DESIGN.md](docs/DESIGN.md).
@@ -70,7 +70,13 @@ version and a consumer's EVM version move independently.
 cd crates/rex-bridge && cargo run --release -- http://127.0.0.1:10000 127.0.0.1:10011
 ```
 
-Point 0.2 consumers at the bridge's port. `rex-sim` needs exactly one of the
+`reth-rex` 0.4 sends these frames itself: point consumers straight at its port.
+The bridge above is for a node that still runs the older build; behind it, point
+them at the bridge's port. A consumer of 0.1 does not stop when it meets a 0.4
+node, it logs the decode error and goes stale, so move the last one off before
+the node is upgraded.
+
+`rex-sim` needs exactly one of the
 features `revm-40` and `revm-43`, matching the consumer's revm. A consumer that
 stays on revm 40 because it also depends on reth v2.3.0 crates must keep its own
 `alloy-rpc-types = "=2.0.5"` pin: 0.2 no longer carries it.
@@ -213,7 +219,7 @@ Run from inside the crate directory.
 
 Each crate is a **standalone cargo project with its own `Cargo.lock`**, not a
 workspace member. That is deliberate: `reth-rex` pulls the entire reth node dep
-tree and pins `alloy-rpc-types` exactly, while `rex-sim` needs only revm and the
+tree, while `rex-sim` needs only revm and the
 primitives. Keeping them separate stops one from dragging the other's resolution
 around, and lets the Docker build copy two directories instead of the repo.
 
@@ -222,10 +228,14 @@ cd crates/rex-sim && cargo build --release --locked
 ```
 
 The locks are committed and `--locked` is the intended way to build. Only
-`reth-rex` and `rex-bridge` depend on reth, each by a **git tag pin (`v2.3.0`)**;
-they pin `alloy-rpc-types` and `alloy-rpc-types-engine` at `=2.0.5` because reth
-v2.3.0 does not compile against a newer alloy. Bumping reth means bumping the tag
-in `reth-rex`, teaching it to emit `rex-wire`, and deleting `rex-bridge`.
+`reth-rex` and `rex-bridge` depend on reth, each by a **git tag pin**: `reth-rex`
+on `v2.12.1`, `rex-bridge` on `v2.3.0`, the version whose stream it reads.
+`rex-bridge` pins `alloy-rpc-types` and `alloy-rpc-types-engine` at `=2.0.5`
+because reth v2.3.0 does not compile against a newer alloy. Bumping reth means
+bumping the tag in `reth-rex` and nothing else: consumers see the same frames.
+
+`reth-rex` takes reth's default features without `jit`, which needs LLVM 23 at
+build time.
 
 `rex-sim`'s own lock builds the `revm-43` feature. `revm-40` builds from a
 consumer whose lock holds `alloy-eip7928` at 0.4.5 or older, which is what a
@@ -237,14 +247,14 @@ Tests are offline and fast:
 cd crates/rex-sim && cargo test --features revm-43    # 64 tests, no node required
 ```
 
-Requirements: Rust 1.85+ (edition 2024; the Docker build uses 1.93),
+Requirements: Rust 1.85+ (edition 2024), 1.100+ for `reth-rex`;
 `protobuf-compiler` for `exex-proto`'s build script, and `libclang-dev` +
-`pkg-config` + `libssl-dev` for reth's native deps.
+`pkg-config` + `libssl-dev` + `m4` + `cmake` for reth's native deps.
 
 Dependency edges are the only thing tying the crates together:
 
 ```
-exex-proto ──┬──► reth-rex     (node binary)
+exex-proto ──┬──► reth-rex   ◄── rex-wire     (node binary)
              ├──► rex-bridge ◄── rex-wire
              └──► rex-cons   ◄── rex-wire ──► rex-sim
 provider-ext (independent)
@@ -252,7 +262,7 @@ provider-ext (independent)
 
 ## Other chains
 
-The bridge is only `CanonStateSubscriptions` plus bincode, so the node side ports
+The stream is only `CanonStateSubscriptions` plus `rex-wire`, so the node side ports
 to a reth fork by installing the same ExEx there — we have run it against a BSC
 node this way and the **consumer side needed no changes at all**, because
 `ExecutionOutcome`, the payload `rex-sim` actually consumes, is the same type
