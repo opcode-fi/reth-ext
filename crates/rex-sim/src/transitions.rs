@@ -4,10 +4,10 @@ use alloy_consensus::{Header, Sealed};
 use alloy_eips::eip4895::Withdrawals;
 use alloy_primitives::{Address, B256, U256};
 use revm_state::{AccountInfo, Bytecode};
-use rex_wire::Receipt;
+use std::sync::Arc;
 
 use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
-use crate::state::StateSnapshot;
+use crate::state::{BlockReceipts, StateSnapshot};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CacheMergeStats {
@@ -62,8 +62,7 @@ pub struct BlockData {
     pub hash: B256,
     pub header: Sealed<Header>,
     pub withdrawals: Option<Withdrawals>,
-    pub receipts: Vec<Receipt>,
-    pub tx_hashes: Vec<B256>,
+    pub receipts: Arc<BlockReceipts>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -108,16 +107,12 @@ pub fn merge_caches(
 
 pub fn apply_execution_changes(state: &mut StateSnapshot, changes: &ExecutionChanges) {
     for (address, account_change) in &changes.accounts {
-        if let Some(info) = &account_change.info
-            && let Some(known) = state.accounts.get_mut(address)
-        {
-            *known = info.clone();
+        if let Some(info) = &account_change.info {
+            state.accounts.update_known(address, info);
         }
 
         for (slot, value) in &account_change.storage {
-            if let Some(known) = state.storage.get_mut(&(*address, *slot)) {
-                *known = *value;
-            }
+            state.storage.update_known(&(*address, *slot), value);
         }
     }
 
@@ -128,11 +123,7 @@ pub fn apply_execution_changes(state: &mut StateSnapshot, changes: &ExecutionCha
 
 pub fn apply_block_data(state: &mut StateSnapshot, blocks: &[BlockData]) {
     for block in blocks {
-        state.push_receipts(
-            block.number,
-            block.receipts.clone(),
-            block.tx_hashes.clone(),
-        );
+        state.push_receipts(block.receipts.clone());
         state.block_hashes.insert(block.number, block.hash);
     }
 
@@ -181,11 +172,12 @@ fn copy_history_before(current: &StateSnapshot, cutoff: u64, new_state: &mut Sta
                 .push_back(changed.clone());
         }
     }
-    for (&block_num, &hash) in &current.block_hashes {
-        if block_num <= cutoff {
-            new_state.block_hashes.insert(block_num, hash);
-        }
-    }
+    new_state.block_hashes = current
+        .block_hashes
+        .iter()
+        .filter(|(block_num, _)| **block_num <= cutoff)
+        .map(|(block_num, hash)| (*block_num, *hash))
+        .collect();
 
     new_state.code = current.code.clone();
 }
@@ -252,6 +244,14 @@ mod tests {
         Sealed::new_unchecked(header, hash)
     }
 
+    fn test_receipts(block: u64) -> Arc<BlockReceipts> {
+        Arc::new(BlockReceipts {
+            block,
+            receipts: vec![],
+            tx_hashes: vec![],
+        })
+    }
+
     fn test_block_data(number: u64) -> BlockData {
         let h = hash(number);
         BlockData {
@@ -259,8 +259,7 @@ mod tests {
             hash: h,
             header: test_header(number, h),
             withdrawals: None,
-            receipts: vec![],
-            tx_hashes: vec![],
+            receipts: test_receipts(number),
         }
     }
 
@@ -665,9 +664,9 @@ mod tests {
         #[test]
         fn truncates_receipts_at_common_ancestor() {
             let mut current = StateSnapshot::default();
-            current.push_receipts(90, vec![], vec![]);
-            current.push_receipts(95, vec![], vec![]);
-            current.push_receipts(100, vec![], vec![]);
+            current.push_receipts(test_receipts(90));
+            current.push_receipts(test_receipts(95));
+            current.push_receipts(test_receipts(100));
 
             let new_state = build_reorg_state(
                 &current,
@@ -841,9 +840,9 @@ mod tests {
         #[test]
         fn truncates_at_common_ancestor() {
             let mut current = StateSnapshot::default();
-            current.push_receipts(90, vec![], vec![]);
-            current.push_receipts(95, vec![], vec![]);
-            current.push_receipts(100, vec![], vec![]);
+            current.push_receipts(test_receipts(90));
+            current.push_receipts(test_receipts(95));
+            current.push_receipts(test_receipts(100));
             current.block_hashes.insert(90, hash(90));
             current.block_hashes.insert(95, hash(95));
             current.block_hashes.insert(100, hash(100));

@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info, warn};
 
 use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
-use crate::state::{StateSnapshot, StaticState};
+use crate::state::{BlockReceipts, StateSnapshot, StaticState};
 use crate::transitions::{
     AccountChange, BlockData, Caches, ChainTip, ExecutionChanges, build_commit_state,
     build_reorg_state, build_revert_state, mark_stale,
@@ -171,9 +171,9 @@ pub async fn run_changeset_manager(
                             block_hash: current_snapshot.block_hash,
                             header: current_snapshot.header.clone(),
                             withdrawals: current_snapshot.withdrawals.clone(),
-                            accounts: HashMap::new(),
+                            accounts: Default::default(),
                             code: current_snapshot.code.clone(),
-                            storage: HashMap::new(),
+                            storage: Default::default(),
                             block_hashes: current_snapshot.block_hashes.clone(),
                             receipts_history: current_snapshot.receipts_history.clone(),
                             changed_accounts_history: current_snapshot
@@ -236,6 +236,10 @@ pub async fn run_changeset_manager(
                 if let Some(signal) = ready_signal.take() {
                     let _ = signal.send(tip_num);
                     info!(target: "rex-sim", block = tip_num, "Ready signal fired");
+                }
+
+                if notifications.is_empty() {
+                    state.fold_deep();
                 }
             }
 
@@ -496,12 +500,15 @@ fn extract_block_data(chain: &Chain) -> Result<Vec<BlockData>, SimError> {
                     .map(|rlp| Withdrawals::decode(&mut rlp.as_ref()))
                     .transpose()
                     .map_err(undecodable)?,
-                receipts: block.receipts.clone(),
-                tx_hashes: block
-                    .transactions
-                    .iter()
-                    .map(|transaction| transaction.hash)
-                    .collect(),
+                receipts: Arc::new(BlockReceipts {
+                    block: block.number,
+                    receipts: block.receipts.clone(),
+                    tx_hashes: block
+                        .transactions
+                        .iter()
+                        .map(|transaction| transaction.hash)
+                        .collect(),
+                }),
             })
         })
         .collect()

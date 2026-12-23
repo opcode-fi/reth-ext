@@ -14,6 +14,7 @@ pub mod artifacts;
 pub mod changeset;
 pub mod error;
 pub mod fetch;
+pub mod layered;
 pub mod manager_core;
 #[cfg(test)]
 mod manager_tests;

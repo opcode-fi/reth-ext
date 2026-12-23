@@ -122,10 +122,17 @@ the only writer. Per notification:
    already holds (a diff for an entry that was never touched is dropped and the
    entry stays on the lazy path), code diffs, receipts, changed accounts, the
    sealed header and withdrawals — then swap it in and bump the generation.
+   The new snapshot shares what the block did not touch: each map is an unchanged
+   base plus a small layer of recent entries ([`layered.rs`](../crates/rex-sim/src/layered.rs)),
+   so only the layer is copied, and a read looks in the layer first.
 
 4. **Notify.** `StateUpdate { block, block_hash, generation }` on a
    `watch::Sender`; an optional `LogSink` receives the block's logs; the first
    applied notification fires the `ready` oneshot.
+
+5. **Fold.** When no further notification waits, a layer that has outgrown its
+   share of the base is folded into a new base. The contents do not change, so the
+   generation does not either. A snapshot held elsewhere keeps the base it had.
 
 Reorgs run the same shape via `build_reorg_state`: revert the old chain's
 changes, apply the new chain's, and truncate receipt and changed-account history
@@ -189,7 +196,7 @@ porting to a faster chain:
 ## 8. Testing
 
 ```bash
-cd crates/rex-sim && cargo test              # 63 offline tests
+cd crates/rex-sim && cargo test              # 64 offline tests
 cd crates/rex-sim && cargo test -- --ignored # 3 more, needs a node on :8545
 ```
 
@@ -200,6 +207,7 @@ Coverage is concentrated where the bugs are:
 - `manager_tests.rs` (13) — the fetch managers against a `MockRpc`: tag
   invalidation, epoch guarding, flush drain, code-hint resolution, hash mismatch.
 - `state.rs` (4) — history ring-buffer bounds.
+- `layered.rs` (1) — a layered map against one plain map, folds and earlier clones included.
 
 Above the unit tests there are two integration levers:
 

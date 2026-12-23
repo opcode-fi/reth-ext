@@ -1,4 +1,3 @@
-use hashbrown::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +19,7 @@ use crate::fetch::{
     AccountFetchMessage, AccountRequest, BlockHashFetchMessage, BlockHashRequest, CodeFetchMessage,
     CodeRequest, FetchConfig, StorageFetchMessage, StorageRequest,
 };
+use crate::layered::Layered;
 
 pub const RECEIPTS_HISTORY_DEPTH: usize = 64;
 
@@ -42,16 +42,38 @@ pub struct StateSnapshot {
     pub block_hash: B256,
     pub header: Option<Sealed<Header>>,
     pub withdrawals: Option<Withdrawals>,
-    pub accounts: HashMap<Address, AccountInfo>,
-    pub code: HashMap<B256, Bytecode>,
-    pub storage: HashMap<(Address, U256), U256>,
-    pub block_hashes: HashMap<u64, B256>,
-    pub receipts_history: VecDeque<BlockReceipts>,
-    pub changed_accounts_history: VecDeque<BlockChangedAccounts>,
+    pub accounts: Layered<Address, AccountInfo>,
+    pub code: Layered<B256, Bytecode>,
+    pub storage: Layered<(Address, U256), U256>,
+    pub block_hashes: Layered<u64, B256>,
+    pub receipts_history: VecDeque<Arc<BlockReceipts>>,
+    pub changed_accounts_history: VecDeque<Arc<BlockChangedAccounts>>,
     pub stale: bool,
 }
 
 impl StateSnapshot {
+    fn is_deep(&self) -> bool {
+        self.accounts.is_deep()
+            || self.code.is_deep()
+            || self.storage.is_deep()
+            || self.block_hashes.is_deep()
+    }
+
+    fn fold_deep(&mut self) {
+        if self.accounts.is_deep() {
+            self.accounts.fold();
+        }
+        if self.code.is_deep() {
+            self.code.fold();
+        }
+        if self.storage.is_deep() {
+            self.storage.fold();
+        }
+        if self.block_hashes.is_deep() {
+            self.block_hashes.fold();
+        }
+    }
+
     pub fn receipts(&self, block: u64) -> Option<&[Receipt]> {
         self.receipts_history
             .iter()
@@ -66,15 +88,11 @@ impl StateSnapshot {
             .map(|r| (r.receipts.as_slice(), r.tx_hashes.as_slice()))
     }
 
-    pub fn push_receipts(&mut self, block: u64, receipts: Vec<Receipt>, tx_hashes: Vec<B256>) {
+    pub fn push_receipts(&mut self, receipts: Arc<BlockReceipts>) {
         while self.receipts_history.len() >= RECEIPTS_HISTORY_DEPTH {
             self.receipts_history.pop_front();
         }
-        self.receipts_history.push_back(BlockReceipts {
-            block,
-            receipts,
-            tx_hashes,
-        });
+        self.receipts_history.push_back(receipts);
     }
 
     pub fn truncate_receipts(&mut self, from_block: u64) {
@@ -93,7 +111,7 @@ impl StateSnapshot {
             self.changed_accounts_history.pop_front();
         }
         self.changed_accounts_history
-            .push_back(BlockChangedAccounts { block, accounts });
+            .push_back(Arc::new(BlockChangedAccounts { block, accounts }));
     }
 
     pub fn truncate_changed_accounts(&mut self, from_block: u64) {
@@ -171,6 +189,15 @@ impl StaticState {
     pub fn swap(&self, new_state: StateSnapshot) {
         self.inner.store(Arc::new(new_state));
         self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn fold_deep(&self) {
+        let current = self.inner.load_full();
+        if current.is_deep() {
+            let mut folded = StateSnapshot::clone(&current);
+            folded.fold_deep();
+            self.inner.store(Arc::new(folded));
+        }
     }
 
     pub fn snapshot(&self) -> Arc<StateSnapshot> {
