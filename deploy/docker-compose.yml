@@ -24,9 +24,9 @@ services:
       - "127.0.0.1:8545:8545"    # http rpc  — rex-sim's hydration source
       - "127.0.0.1:8546:8546"    # ws rpc
       - "127.0.0.1:9001:9001"
-      - "127.0.0.1:10000:10000"  # ExEx notification stream — rex-cons connects here
+      - "127.0.0.1:${REX_PORT:-10000}:10000"  # ExEx notification stream — rex-cons connects here
     volumes:
-      - ${DATA_DIR}/reth:/root/.local/share/reth
+      - ${RETH_DATA_DIR:-${DATA_DIR}/reth}:/root/.local/share/reth
       - ${DATA_DIR}/jwt:/jwt:ro
     networks:
       - eth-network
