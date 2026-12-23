@@ -23,6 +23,10 @@ exec reth-rex node \
   --chain="$CHAIN" \
   --log.stdout.filter="info,exex::notifications=debug" \
   --datadir="$DATADIR" \
+  --metrics="$BIND:9001" \
+  --rpc-cache.max-blocks=1000 \
+  --rpc-cache.max-receipts=500 \
+  --engine.cross-block-cache-size=2048 \
   --authrpc.addr="$BIND" \
   --authrpc.port=8551 \
   --authrpc.jwtsecret="$JWT" \

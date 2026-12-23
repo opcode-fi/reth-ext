@@ -71,20 +71,42 @@ per simulation:
 
 ### 1. Run the node
 
-You need a synced execution client. `deploy/` builds reth-rex plus a lighthouse
-beacon node sharing one engine-API JWT:
+You need a synced execution client. `deploy/` builds reth-rex plus a Lighthouse
+v8.3.2 beacon node sharing one engine-API JWT:
 
 ```bash
 ./deploy/setup.sh                                     # data dirs + JWT + deploy/.env
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-Exposed on loopback: `8545` (http rpc), `8546` (ws), `10000` (the ExEx stream).
-`30303` and the lighthouse p2p ports are the only public ones. Initial sync is
+Exposed on loopback: `8545` (http rpc), `8546` (ws), `10000` (the ExEx stream),
+`9001` (Reth metrics), `5052` (Beacon API), and `5054` (Lighthouse metrics).
+Both metrics endpoints serve Prometheus data at `/metrics`.
+`30303` and the Lighthouse p2p ports are the only public ones. Initial sync is
 the usual multi-day affair. `deploy/reth.toml` prunes to what `rex-sim` actually
 reads: sender recovery, transaction lookup, account/storage/bodies history all
 keep a 10,064-block window, and receipts are dropped below the beacon deposit
 contract's deployment block (11,052,984), keeping that contract's own logs.
+
+The execution service has a 24-CPU quota. Reth uses the quota when sizing its
+CPU-derived thread pools at startup; fixed-size pools retain their own limits.
+Its RPC caches retain up to 1,000 blocks and 500 blocks' receipts, and the
+cross-block execution cache has a 2 GiB budget. These defaults reduce retained
+memory at the cost of more database reads on cache misses and less peak CPU
+capacity. Use the metrics to assess memory and block-processing latency for
+your workload. Docker allows three minutes for a graceful execution-node stop.
+
+Upgrading Lighthouse from v8.2.x automatically migrates its database from schema
+29 to 32. Preserve a recoverable database backup before upgrading; rolling back
+requires an explicit database downgrade before switching binaries. See the
+[Lighthouse upgrade notes](https://github.com/sigp/lighthouse/releases/tag/v8.3.0)
+and [database migration guide](https://lighthouse-book.sigmaprime.io/advanced_database_migrations.html#how-to-apply-a-database-downgrade).
+
+The bundled Lighthouse configuration uses `--disable-get-blobs` because the
+current Reth pairing reports an unsupported fork for optional execution-layer
+blob fetching. Lighthouse continues to retrieve data columns through consensus
+P2P for data availability. This trades the execution-layer shortcut for network
+traffic and potentially later data arrival.
 
 To point the ExEx at an existing node instead, `reth-rex` takes the same CLI as
 `reth` — see `deploy/reth.sh`.
