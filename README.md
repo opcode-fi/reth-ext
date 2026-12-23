@@ -212,7 +212,7 @@ reth v2.3.0 tree resolves to.
 Tests are offline and fast:
 
 ```bash
-cd crates/rex-sim && cargo test --features revm-43    # 63 tests, no node required
+cd crates/rex-sim && cargo test --features revm-43    # 64 tests, no node required
 ```
 
 Requirements: Rust 1.85+ (edition 2024; the Docker build uses 1.93),

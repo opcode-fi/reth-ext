@@ -1,6 +1,6 @@
 [package]
 name = "rex-sim"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "In-memory, lazily-hydrated revm DatabaseRef kept at chain tip by reth-rex notifications"
 license = "MIT OR Apache-2.0"
