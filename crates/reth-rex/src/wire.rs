@@ -1,8 +1,9 @@
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, Bytes, KECCAK256_EMPTY};
 use reth::primitives::EthPrimitives;
-use reth::providers::{CanonStateNotification, ProviderError, StateProviderFactory};
+use reth::providers::{CanonStateNotification, StateProviderFactory};
 use reth_execution_types::Chain;
+use reth_tracing::tracing::warn;
 use rex_wire::{
     Account, AccountChange, Block, Contract, Log, Notification, Receipt, Transaction, WireError,
 };
@@ -12,8 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum FrameError {
     #[error(transparent)]
     Wire(#[from] WireError),
-    #[error(transparent)]
-    State(#[from] ProviderError),
     #[error("chain with no blocks")]
     EmptyChain,
 }
@@ -114,10 +113,22 @@ fn chain(
     }
     unsent.retain(|code_hash| !codes.contains_key(code_hash));
     if !unsent.is_empty() {
-        let latest = state.latest()?;
-        for code_hash in unsent {
-            if let Some(code) = latest.bytecode_by_hash(&code_hash)? {
-                codes.insert(code_hash, code.original_bytes());
+        match state.latest() {
+            Ok(latest) => {
+                for code_hash in unsent {
+                    match latest.bytecode_by_hash(&code_hash) {
+                        Ok(Some(code)) => {
+                            codes.insert(code_hash, code.original_bytes());
+                        }
+                        Ok(None) => warn!(target: "reth-rex", %code_hash, "code not found"),
+                        Err(error) => {
+                            warn!(target: "reth-rex", %code_hash, %error, "code lookup failed")
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                warn!(target: "reth-rex", codes = unsent.len(), %error, "code lookup failed")
             }
         }
     }

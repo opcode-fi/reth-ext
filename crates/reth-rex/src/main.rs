@@ -24,23 +24,29 @@ use tonic::{Request, Response, Status, transport::Server};
 const FRAME_BUFFER: usize = 256;
 const LISTEN: &str = "REX_LISTEN";
 
+type Outgoing = Result<bytes::Bytes, Status>;
 type FrameStream = ReceiverStream<Result<Frame, Status>>;
 
 struct RexService {
-    canonical: broadcast::Sender<bytes::Bytes>,
-    executed: broadcast::Sender<bytes::Bytes>,
+    canonical: broadcast::Sender<Outgoing>,
+    executed: broadcast::Sender<Outgoing>,
 }
 
-fn forward(mut frames: broadcast::Receiver<bytes::Bytes>) -> Response<FrameStream> {
+fn forward(mut frames: broadcast::Receiver<Outgoing>) -> Response<FrameStream> {
     let (tx, rx) = mpsc::channel(1);
     tokio::spawn(async move {
         loop {
             match frames.recv().await {
-                Ok(data) => {
+                Ok(Ok(data)) => {
                     if tx.send(Ok(Frame { data: data.into() })).await.is_err() {
                         info!(target: "reth-rex", "subscriber left");
                         break;
                     }
+                }
+                Ok(Err(status)) => {
+                    warn!(target: "reth-rex", %status, "closing a subscriber's stream");
+                    let _ = tx.send(Err(status)).await;
+                    break;
                 }
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
                     warn!(target: "reth-rex", missed, "subscriber lagged, closing its stream");
@@ -76,7 +82,7 @@ impl RemoteExEx for RexService {
 async fn send_executed(
     mut events: EventStream<ConsensusEngineEvent<EthPrimitives>>,
     state: impl StateProviderFactory,
-    frames: broadcast::Sender<bytes::Bytes>,
+    frames: broadcast::Sender<Outgoing>,
 ) {
     while let Some(event) = events.next().await {
         let ConsensusEngineEvent::CanonicalBlockAdded(block, _) = event else {
@@ -100,10 +106,11 @@ async fn send_executed(
                     subscribers = frames.receiver_count(),
                     "framed executed"
                 );
-                let _ = frames.send(frame.into());
+                let _ = frames.send(Ok(frame.into()));
             }
             Err(error) => {
-                error!(target: "reth-rex", block = number, %error, "executed block dropped")
+                error!(target: "reth-rex", block = number, %error, "executed block dropped");
+                let _ = frames.send(Err(Status::data_loss(error.to_string())));
             }
         }
     }
@@ -111,7 +118,7 @@ async fn send_executed(
 
 async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthPrimitives>>>(
     mut ctx: ExExContext<Node>,
-    frames: broadcast::Sender<bytes::Bytes>,
+    frames: broadcast::Sender<Outgoing>,
 ) -> eyre::Result<()> {
     let mut canon_stream = ctx.provider().canonical_state_stream();
     let mut last_tip = None;
@@ -146,10 +153,11 @@ async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthP
                             subscribers = frames.receiver_count(),
                             "framed"
                         );
-                        let _ = frames.send(frame.into());
+                        let _ = frames.send(Ok(frame.into()));
                     }
                     Err(error) => {
-                        error!(target: "reth-rex", block = ?tip, %error, "notification dropped")
+                        error!(target: "reth-rex", block = ?tip, %error, "notification dropped");
+                        let _ = frames.send(Err(Status::data_loss(error.to_string())));
                     }
                 }
             }
@@ -212,4 +220,30 @@ fn main() -> eyre::Result<()> {
 
         handle.wait_for_node_exit().await
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A block that could not be framed ends the stream, so that a reader reconnects instead of missing it.
+    #[tokio::test]
+    async fn an_unframed_block_ends_the_stream() {
+        let frames = broadcast::channel(FRAME_BUFFER).0;
+        let mut stream = forward(frames.subscribe()).into_inner();
+        frames
+            .send(Ok(bytes::Bytes::from_static(b"first")))
+            .unwrap();
+        frames.send(Err(Status::data_loss("second"))).unwrap();
+        frames
+            .send(Ok(bytes::Bytes::from_static(b"third")))
+            .unwrap();
+
+        assert_eq!(stream.next().await.unwrap().unwrap().data, b"first");
+        assert_eq!(
+            stream.next().await.unwrap().unwrap_err().code(),
+            tonic::Code::DataLoss
+        );
+        assert!(stream.next().await.is_none());
+    }
 }
