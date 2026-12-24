@@ -24,9 +24,11 @@ reth = { git = "https://github.com/paradigmxyz/reth.git", default-features = fal
     "portable",
 ], tag = "v2.12.1" }
 reth-exex = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
+reth-chain-state = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
 reth-execution-types = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
 reth-node-ethereum = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
 reth-node-api = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
+reth-tokio-util = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
 reth-tracing = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.12.1" }
 
 alloy-eips = "2"

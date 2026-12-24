@@ -26,11 +26,9 @@ pub fn frame(
         CanonStateNotification::Commit { new } => Notification::Committed {
             new: chain(new, state)?,
         },
-        CanonStateNotification::Reorg { old, new } if new.is_empty() => {
-            Notification::Reverted {
-                old: chain(old, state)?,
-            }
-        }
+        CanonStateNotification::Reorg { old, new } if new.is_empty() => Notification::Reverted {
+            old: chain(old, state)?,
+        },
         CanonStateNotification::Reorg { old, new } => Notification::Reorged {
             old: chain(old, state)?,
             new: chain(new, state)?,

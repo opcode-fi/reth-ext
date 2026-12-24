@@ -4,6 +4,7 @@ package exex;
  
 service RemoteExEx {
   rpc Subscribe(SubscribeRequest) returns (stream ExExNotification) {}
+  rpc SubscribeExecuted(SubscribeRequest) returns (stream ExExNotification) {}
 }
  
 message SubscribeRequest {}

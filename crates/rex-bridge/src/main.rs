@@ -21,6 +21,7 @@ struct Bridge {
 #[tonic::async_trait]
 impl RemoteExEx for Bridge {
     type SubscribeStream = ReceiverStream<Result<Frame, Status>>;
+    type SubscribeExecutedStream = ReceiverStream<Result<Frame, Status>>;
 
     async fn subscribe(
         &self,
@@ -46,6 +47,13 @@ impl RemoteExEx for Bridge {
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn subscribe_executed(
+        &self,
+        _request: Request<SubscribeRequest>,
+    ) -> Result<Response<Self::SubscribeExecutedStream>, Status> {
+        Err(Status::unimplemented("SubscribeExecuted"))
     }
 }
 

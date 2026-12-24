@@ -5,7 +5,7 @@ How the pieces actually work, and the invariants they hold. Read
 
 ## 1. The wire
 
-`reth-rex` is a stock `EthereumNode` with one ExEx installed. The ExEx does two
+`reth-rex` is a stock `EthereumNode` with one ExEx installed. The node does three
 separate things, and the split matters:
 
 - **Payload source: `ctx.provider().canonical_state_stream()`.** Every
@@ -13,6 +13,15 @@ separate things, and the split matters:
   frame and pushed to a `broadcast::channel(256)` that the gRPC service
   subscribes to per client. Nothing is encoded while nobody listens. A reorg
   whose new chain is empty goes out as `Reverted`.
+- **Early blocks: `ConsensusEngineEvent::CanonicalBlockAdded`.** The separate
+  `SubscribeExecuted` rpc sends a block as soon as the node has executed it on top
+  of its head, before the consensus client's fork choice update. That is about
+  0.1 s earlier for most blocks and several seconds for the first block of an
+  epoch. Each frame is an ordinary `Committed` with one block. The block may never
+  become the head and nothing on this rpc says so: `Subscribe` stays the
+  authority. Until the head moves the node's RPC refuses the block's state by
+  number and by hash, so a reader takes what the block changed from the frame and
+  everything else from its parent.
 - **Watermark: `ctx.notifications`.** The ExEx's own notification stream is
   consumed only to call `send_finished_height`, which lets reth prune the ExEx
   WAL. Nothing is forwarded from it.

@@ -37,8 +37,8 @@ after that comes from the stream.
 
 | crate | what it is |
 | --- | --- |
-| [`reth-rex`](crates/reth-rex) | A reth node binary — stock `EthereumNode`, plus one ExEx that forwards every `CanonStateNotification` (commit and reorg) as a `rex-wire` frame over a gRPC stream on `:10000`; `REX_LISTEN` moves the port. |
-| [`exex-proto`](crates/exex-proto) | The protobuf service both sides speak. One rpc, one message, one `bytes` field. |
+| [`reth-rex`](crates/reth-rex) | A reth node binary — stock `EthereumNode`, plus one ExEx that forwards every `CanonStateNotification` (commit and reorg) as a `rex-wire` frame over a gRPC stream on `:10000`; `REX_LISTEN` moves the port. A second call, `SubscribeExecuted`, sends each block earlier and promises less, see [docs/DESIGN.md](docs/DESIGN.md). |
+| [`exex-proto`](crates/exex-proto) | The protobuf service both sides speak. Two rpcs, one message, one `bytes` field. |
 | [`rex-cons`](crates/rex-cons) | The client. `subscribe(endpoint, handle) -> mpsc::Receiver<ExExNotification>` on a dedicated thread, with exponential-backoff reconnect and mid-stream decode-error recovery. |
 | [`rex-sim`](crates/rex-sim) | The state layer. Keeps a `StateSnapshot` at chain tip by applying each notification's `ExecutionOutcome`, hydrates whatever it has never seen from the node's RPC, and exposes it as a `revm::DatabaseRef`. |
 | [`provider-ext`](crates/provider-ext) | Small alloy conveniences used alongside the above: `call_sol` / `call_raw` on any `Provider`, plus two async cache helpers. Independent of the rest. |
