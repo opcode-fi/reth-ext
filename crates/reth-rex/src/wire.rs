@@ -97,13 +97,15 @@ fn chain(
         .state()
         .values()
         .filter_map(|account| account.info.as_ref())
-        .filter(|info| info.code_hash != KECCAK256_EMPTY)
     {
         match &info.code {
             Some(code) => {
                 codes
                     .entry(info.code_hash)
                     .or_insert_with(|| code.original_bytes());
+            }
+            None if info.code_hash == KECCAK256_EMPTY => {
+                codes.entry(KECCAK256_EMPTY).or_default();
             }
             None => {
                 unsent.insert(info.code_hash);

@@ -131,6 +131,13 @@ memory at the cost of more database reads on cache misses and less peak CPU
 capacity. Use the metrics to assess memory and block-processing latency for
 your workload. Docker allows three minutes for a graceful execution-node stop.
 
+Reth 2.12 by default keeps up to 50 blocks in memory and writes the state trie
+of the last 30 written blocks later, and it does not make up for that when it
+stops: a clean restart then unwinds and re-executes for minutes. The three
+`--engine.persistence-threshold`, `--engine.memory-block-buffer-target` and
+`--engine.num-state-masking-blocks` settings in `deploy/reth.sh` write blocks at
+once, as earlier versions did, and a restart at the tip takes seconds.
+
 Upgrading Lighthouse from v8.2.x automatically migrates its database from schema
 29 to 32. Preserve a recoverable database backup before upgrading; rolling back
 requires an explicit database downgrade before switching binaries. See the

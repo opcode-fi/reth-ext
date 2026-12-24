@@ -27,6 +27,9 @@ exec reth-rex node \
   --rpc-cache.max-blocks=1000 \
   --rpc-cache.max-receipts=500 \
   --engine.cross-block-cache-size=2048 \
+  --engine.persistence-threshold=2 \
+  --engine.memory-block-buffer-target=0 \
+  --engine.num-state-masking-blocks=0 \
   --authrpc.addr="$BIND" \
   --authrpc.port=8551 \
   --authrpc.jwtsecret="$JWT" \
