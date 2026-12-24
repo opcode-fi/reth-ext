@@ -1,5 +1,6 @@
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{B256, Bytes, KECCAK256_EMPTY};
+use lru::LruCache;
 use reth::primitives::EthPrimitives;
 use reth::providers::{CanonStateNotification, StateProviderFactory};
 use reth_execution_types::Chain;
@@ -8,6 +9,7 @@ use rex_wire::{
     Account, AccountChange, Block, Contract, Log, Notification, Receipt, Transaction, WireError,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
@@ -17,20 +19,38 @@ pub enum FrameError {
     EmptyChain,
 }
 
+const CODES: NonZeroUsize = NonZeroUsize::new(8192).unwrap();
+
+pub struct Codes {
+    recent: LruCache<B256, Bytes>,
+    pub looked_up: usize,
+}
+
+impl Default for Codes {
+    fn default() -> Self {
+        Self {
+            recent: LruCache::new(CODES),
+            looked_up: 0,
+        }
+    }
+}
+
 pub fn frame(
     notification: &CanonStateNotification<EthPrimitives>,
     state: &impl StateProviderFactory,
+    known: &mut Codes,
 ) -> Result<Vec<u8>, FrameError> {
+    known.looked_up = 0;
     let notification = match notification {
         CanonStateNotification::Commit { new } => Notification::Committed {
-            new: chain(new, state)?,
+            new: chain(new, state, known)?,
         },
         CanonStateNotification::Reorg { old, new } if new.is_empty() => Notification::Reverted {
-            old: chain(old, state)?,
+            old: chain(old, state, known)?,
         },
         CanonStateNotification::Reorg { old, new } => Notification::Reorged {
-            old: chain(old, state)?,
-            new: chain(new, state)?,
+            old: chain(old, state, known)?,
+            new: chain(new, state, known)?,
         },
     };
     Ok(notification.encode()?)
@@ -39,6 +59,7 @@ pub fn frame(
 fn chain(
     chain: &Chain<EthPrimitives>,
     state: &impl StateProviderFactory,
+    known: &mut Codes,
 ) -> Result<Box<rex_wire::Chain>, FrameError> {
     let mut earlier: Vec<Block> = chain
         .blocks_and_receipts()
@@ -111,14 +132,26 @@ fn chain(
             }
         }
     }
-    unsent.retain(|code_hash| !codes.contains_key(code_hash));
+    for (code_hash, code) in &codes {
+        known.recent.put(*code_hash, code.clone());
+    }
+    unsent.retain(|code_hash| match known.recent.get(code_hash) {
+        Some(code) => {
+            codes.insert(*code_hash, code.clone());
+            false
+        }
+        None => true,
+    });
     if !unsent.is_empty() {
+        known.looked_up += unsent.len();
         match state.latest() {
             Ok(latest) => {
                 for code_hash in unsent {
                     match latest.bytecode_by_hash(&code_hash) {
                         Ok(Some(code)) => {
-                            codes.insert(code_hash, code.original_bytes());
+                            let code = code.original_bytes();
+                            known.recent.put(code_hash, code.clone());
+                            codes.insert(code_hash, code);
                         }
                         Ok(None) => warn!(target: "reth-rex", %code_hash, "code not found"),
                         Err(error) => {

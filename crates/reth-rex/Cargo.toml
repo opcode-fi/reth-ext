@@ -43,4 +43,5 @@ tonic = "0.11"
 bytes = "1"
 
 eyre = "0.6"
+lru = "0.18"
 thiserror = "2"

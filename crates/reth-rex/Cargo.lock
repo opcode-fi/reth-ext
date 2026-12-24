@@ -8866,6 +8866,7 @@ dependencies = [
  "exex-proto",
  "eyre",
  "futures-util",
+ "lru",
  "reth",
  "reth-chain-state",
  "reth-execution-types",

@@ -84,6 +84,7 @@ async fn send_executed(
     state: impl StateProviderFactory,
     frames: broadcast::Sender<Outgoing>,
 ) {
+    let mut codes = wire::Codes::default();
     while let Some(event) = events.next().await {
         let ConsensusEngineEvent::CanonicalBlockAdded(block, _) = event else {
             continue;
@@ -96,12 +97,14 @@ async fn send_executed(
         match wire::frame(
             &NewCanonicalChain::Commit { new: vec![block] }.to_chain_notification(),
             &state,
+            &mut codes,
         ) {
             Ok(frame) => {
                 info!(
                     target: "reth-rex",
                     block = number,
                     bytes = frame.len(),
+                    looked_up = codes.looked_up,
                     micros = began.elapsed().as_micros() as u64,
                     subscribers = frames.receiver_count(),
                     "framed executed"
@@ -122,6 +125,7 @@ async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthP
 ) -> eyre::Result<()> {
     let mut canon_stream = ctx.provider().canonical_state_stream();
     let mut last_tip = None;
+    let mut codes = wire::Codes::default();
 
     loop {
         tokio::select! {
@@ -143,12 +147,13 @@ async fn remote_exex<Node: FullNodeComponents<Types: NodeTypes<Primitives = EthP
                 }
                 let began = Instant::now();
                 let tip = notification.tip_checked().map(|block| block.number);
-                match wire::frame(&notification, ctx.provider()) {
+                match wire::frame(&notification, ctx.provider(), &mut codes) {
                     Ok(frame) => {
                         info!(
                             target: "reth-rex",
                             block = ?tip,
                             bytes = frame.len(),
+                            looked_up = codes.looked_up,
                             micros = began.elapsed().as_micros() as u64,
                             subscribers = frames.receiver_count(),
                             "framed"
