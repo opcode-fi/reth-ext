@@ -11,11 +11,27 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 pub type CanonStateReceiver = mpsc::Receiver<Notification>;
 
+#[derive(Debug, Clone, Copy)]
+enum Feed {
+    Head,
+    Executed,
+}
+
 pub fn subscribe(
     endpoint: impl Into<String>,
     handle: &tokio::runtime::Handle,
 ) -> CanonStateReceiver {
-    let endpoint = endpoint.into();
+    follow(NotificationStream::new(endpoint), handle)
+}
+
+pub fn subscribe_executed(
+    endpoint: impl Into<String>,
+    handle: &tokio::runtime::Handle,
+) -> CanonStateReceiver {
+    follow(NotificationStream::executed(endpoint), handle)
+}
+
+fn follow(mut stream: NotificationStream, handle: &tokio::runtime::Handle) -> CanonStateReceiver {
     let (tx, rx) = mpsc::channel(64);
     let handle = handle.clone();
 
@@ -23,7 +39,6 @@ pub fn subscribe(
         .name("rex-cons".into())
         .spawn(move || {
             handle.block_on(async move {
-                let mut stream = NotificationStream::new(endpoint);
                 loop {
                     let notification = stream.next().await;
                     if tx.send(notification).await.is_err() {
@@ -40,14 +55,24 @@ pub fn subscribe(
 
 pub struct NotificationStream {
     endpoint: String,
+    feed: Feed,
     stream: Option<tonic::Streaming<exex_proto::ExExNotification>>,
     backoff: Duration,
 }
 
 impl NotificationStream {
     pub fn new(endpoint: impl Into<String>) -> Self {
+        Self::of(endpoint, Feed::Head)
+    }
+
+    pub fn executed(endpoint: impl Into<String>) -> Self {
+        Self::of(endpoint, Feed::Executed)
+    }
+
+    fn of(endpoint: impl Into<String>, feed: Feed) -> Self {
         Self {
             endpoint: endpoint.into(),
+            feed,
             stream: None,
             backoff: INITIAL_BACKOFF,
         }
@@ -119,7 +144,10 @@ impl NotificationStream {
             .max_encoding_message_size(usize::MAX)
             .max_decoding_message_size(usize::MAX);
 
-        let stream = client.subscribe(SubscribeRequest {}).await?.into_inner();
-        Ok(stream)
+        let stream = match self.feed {
+            Feed::Head => client.subscribe(SubscribeRequest {}).await?,
+            Feed::Executed => client.subscribe_executed(SubscribeRequest {}).await?,
+        };
+        Ok(stream.into_inner())
     }
 }
