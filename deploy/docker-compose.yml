@@ -16,7 +16,7 @@ services:
     container_name: reth
     restart: unless-stopped
     oom_score_adj: -500
-    cpus: "24"
+    cpus: "64"
     stop_grace_period: 3m
     ports:
       - "30303:30303/tcp"
