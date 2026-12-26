@@ -98,7 +98,8 @@ per simulation:
   you can discard the result rather than act on a torn read.
 - **Reorgs are events, not surprises.** `ChainReorged` drops what the old chain
   changed, applies the new one, and truncates receipt history. Everything neither
-  chain touched stays in memory, so the next simulation does not start cold.
+  chain touched stays in memory, up to a limit you can set (`most_accounts_kept`,
+  `most_slots_kept`), so the next simulation does not start cold.
   A gap or a hash mismatch marks the snapshot `stale` and every read errors with
   `SimError::StaleState` until a clean commit re-establishes the tip — it never
   serves state it cannot prove.
@@ -219,7 +220,7 @@ Run from inside the crate directory.
 | `live_update` | Minimal loop: subscribe, spawn, print each tip advance. Start here. |
 | `verify_changed_accounts` | Cross-checks the accounts the notification says changed against what the snapshot holds. |
 | `parity` | **The correctness harness.** Re-executes every transaction of each incoming block against the snapshot with revm and diffs the outputs against the node's own `eth_call` and/or `eth_simulateV1` at that block. Writes a report with per-mode parity rates. `cargo run --release --example parity -- <rex> <rpc> [call\|simulate\|both]`. |
-| `reorg_kept` | Compares every account and slot that survived a reorg with the node at the new tip. Reads what each block touched to fill the snapshot, and can rehearse a reorg on every nth block instead of waiting for one. `cargo run --release --example reorg_kept -- <rex> <rpc> <most slots> <rehearse every n blocks>`. |
+| `reorg_kept` | Compares every account and slot that survived a reorg with the node at the new tip. Reads what each block touched to fill the snapshot, and can rehearse a reorg on every nth block instead of waiting for one: that block and the one before it are replaced by the one before it alone, so whatever only the nth block changed has to be gone. `cargo run --release --example reorg_kept -- <rex> <rpc> <most slots> <rehearse every n blocks>`. |
 | `bench_db` | Randomised read load over known mainnet contracts; reports hit rates and latency for the account/storage/code paths. |
 | `test_artifacts` | Replays captured `artifacts/` notifications — commits and reorgs — through the changeset manager with no node attached. |
 
@@ -258,7 +259,7 @@ reth v2.3.0 tree resolves to.
 Tests are offline and fast:
 
 ```bash
-cd crates/rex-sim && cargo test --features revm-43    # 68 tests, no node required
+cd crates/rex-sim && cargo test --features revm-43    # 69 tests, no node required
 ```
 
 Requirements: Rust 1.85+ (edition 2024), 1.100+ for `reth-rex`;

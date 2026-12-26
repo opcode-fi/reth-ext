@@ -153,10 +153,19 @@ changed it. What was removed is read again at the new tip.
 - Reads go to the node by block number, so one that races the reorg can return
   the new chain's value while the snapshot is still on the old tip. That is
   harmless: a value only the old chain changed is removed, one the new chain
-  changed is overwritten, any other is the same on both sides.
+  changed is overwritten, any other is the same on both sides. One case takes a
+  moment longer: if the new chain is shorter and the node already has its next
+  block, the read returns that block's value, which is ahead of the snapshot
+  until the commit of that block arrives and brings the same value.
 - It needs a snapshot that is not stale and sits exactly at the old tip
   (`ReorgValidation::AtOldTip`), and two chains that start from the same parent.
   Otherwise `forget_state` keeps only code and history up to the common ancestor.
+- Nothing else removes an entry: between reorgs the maps grow with every address
+  and slot that is read. A reorg is where they are held in check: more accounts
+  than `most_accounts_kept` and all of them go, more slots than `most_slots_kept`
+  and all of those go.
+- `storage_wiped` is not read. Since Cancun only a contract created in the same
+  transaction can lose its storage, and such a slot was zero before and after.
 
 Reverts (`ChainReverted`) forget as well and leave the snapshot stale.
 
@@ -206,6 +215,7 @@ node.
 | `rpc_timeout_ms` | 10_000 | one HTTP round trip |
 | `wait_timeout_ms` | 30_000 | the sync `DatabaseRef` waiter — **must exceed `rpc_timeout_ms`** |
 | `flush_timeout_ms` | 15_000 | draining in-flight fetches during a changeset flush |
+| `most_accounts_kept` / `most_slots_kept` | 4_000_000 each | what a reorg may leave in memory; if there is more, all of that map goes |
 
 Two more constants are sized in **blocks**, so they are the ones to revisit when
 porting to a faster chain:
@@ -218,13 +228,13 @@ porting to a faster chain:
 ## 8. Testing
 
 ```bash
-cd crates/rex-sim && cargo test              # 68 offline tests
+cd crates/rex-sim && cargo test              # 69 offline tests
 cd crates/rex-sim && cargo test -- --ignored # 3 more, needs a node on :8545
 ```
 
 Coverage is concentrated where the bugs are:
 
-- `transitions.rs` (31) — commit/reorg/revert snapshot construction and cache merging,
+- `transitions.rs` (32) — commit/reorg/revert snapshot construction and cache merging,
   with random reorgs whose survivors must all hold the new tip's values.
 - `validation.rs` (18) — the continuity verdicts, including every gap and overlap shape.
 - `manager_tests.rs` (13) — the fetch managers against a `MockRpc`: tag

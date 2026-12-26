@@ -1,15 +1,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
+use alloy_primitives::{Address, Bytes, U256, keccak256};
 use alloy_provider::{Provider, ProviderBuilder};
 use alloy_rpc_client::BatchRequest;
 use alloy_rpc_types::BlockId;
 use hashbrown::{HashMap, HashSet};
 use revm::DatabaseRef;
 use rex_cons::NotificationStream;
-use rex_sim::RexSim;
 use rex_sim::state::{StateSnapshot, StaticState};
+use rex_sim::{RexSim, StateUpdateReceiver};
 use rex_wire::{AccountChange, Chain, Notification};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -44,9 +44,9 @@ fn joined(first: &Chain, second: &Chain) -> Chain {
     }
 }
 
-fn unlisted(committed: &Chain, old: &Chain) -> usize {
-    let listed: HashSet<(Address, Option<U256>)> = keys(old).collect();
-    keys(committed).filter(|key| !listed.contains(key)).count()
+fn only_in_first(first: &Chain, second: &Chain) -> usize {
+    let in_second: HashSet<(Address, Option<U256>)> = keys(second).collect();
+    keys(first).filter(|key| !in_second.contains(key)).count()
 }
 
 fn keys(chain: &Chain) -> impl Iterator<Item = (Address, Option<U256>)> {
@@ -143,6 +143,57 @@ async fn differing(provider: &impl Provider, snapshot: &StateSnapshot) -> eyre::
     Ok(differing)
 }
 
+struct Sim<P> {
+    state: Arc<StaticState>,
+    to_sim: mpsc::Sender<Notification>,
+    updates: StateUpdateReceiver,
+    node: P,
+}
+
+impl<P: Provider> Sim<P> {
+    async fn apply(&mut self, notification: Notification) -> eyre::Result<bool> {
+        let tip = match &notification {
+            Notification::Committed { new } | Notification::Reorged { new, .. } => new.tip.clone(),
+            Notification::Reverted { old } => old.tip.clone(),
+        };
+        self.to_sim.send(notification).await?;
+        let applied = tokio::time::timeout(
+            APPLY_TIMEOUT,
+            self.updates
+                .wait_for(|update| update.block_hash == tip.hash),
+        )
+        .await
+        .is_ok();
+        if !applied {
+            warn!(block = tip.number, "not applied");
+        }
+        Ok(applied)
+    }
+
+    async fn reorg(&mut self, old: Box<Chain>, new: Box<Chain>) -> eyre::Result<()> {
+        let before = self.state.snapshot();
+        let only_old = only_in_first(&old, &new);
+        if !self.apply(Notification::Reorged { old, new }).await? {
+            return Ok(());
+        }
+        let after = self.state.snapshot();
+        match differing(&self.node, &after).await {
+            Ok(differing) => info!(
+                block = after.block,
+                accounts_before = before.accounts.len(),
+                slots_before = before.storage.len(),
+                accounts_kept = after.accounts.len(),
+                slots_kept = after.storage.len(),
+                only_old,
+                differing,
+                "compared with the node"
+            ),
+            Err(error) => warn!(block = after.block, %error, "not compared"),
+        }
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
     tracing_subscriber::fmt::init();
@@ -154,32 +205,36 @@ async fn main() -> eyre::Result<()> {
     let most_slots: usize = most_slots.parse()?;
     let rehearse_every: u64 = rehearse_every.parse()?;
 
-    let provider = ProviderBuilder::new().connect_http(rpc.parse()?);
     let mut stream = NotificationStream::new(rex.clone());
     let (to_sim, from_stream) = mpsc::channel(1);
-    let (state, _ready, mut updates) = RexSim::builder()
+    let (state, _ready, updates) = RexSim::builder()
         .rpc_endpoint(rpc)
         .build()
         .spawn(from_stream);
+    let mut sim = Sim {
+        state: Arc::clone(&state),
+        to_sim,
+        updates,
+        node: ProviderBuilder::new().connect_http(rpc.parse()?),
+    };
 
     let mut committed: Option<Box<Chain>> = None;
     let mut reading: Option<JoinHandle<()>> = None;
 
     loop {
-        let notification = stream.next().await;
-        let before = state.snapshot();
         let last = committed.take();
 
-        let (new, sent) = match notification {
+        let new = match stream.next().await {
             Notification::Reverted { old } => {
                 warn!(block = old.tip.number, "chain reverted");
-                to_sim.send(Notification::Reverted { old }).await?;
+                sim.to_sim.send(Notification::Reverted { old }).await?;
                 continue;
             }
             Notification::Reorged { old, new } => {
                 let unlisted = last
+                    .as_ref()
                     .filter(|last| last.tip.hash == old.tip.hash)
-                    .map(|last| unlisted(&last, &old));
+                    .map(|last| only_in_first(last, &old));
                 info!(
                     block = new.tip.number,
                     replaced = old.blocks().count(),
@@ -188,53 +243,32 @@ async fn main() -> eyre::Result<()> {
                     ?unlisted,
                     "reorg"
                 );
-                (new.clone(), Notification::Reorged { old, new })
+                sim.reorg(old, new.clone()).await?;
+                new
             }
-            Notification::Committed { new } => match last {
-                Some(last)
-                    if rehearse_every > 0
+            Notification::Committed { new } => {
+                let applied = sim
+                    .apply(Notification::Committed { new: new.clone() })
+                    .await?;
+                let rehearsed = last.filter(|last| {
+                    applied
+                        && rehearse_every > 0
                         && new.tip.number % rehearse_every == 0
-                        && last.tip.hash == new.first().parent_hash =>
-                {
-                    let sent = Notification::Reorged {
-                        new: Box::new(joined(&last, &new)),
-                        old: last,
-                    };
-                    (new, sent)
+                        && last.tip.hash == new.first().parent_hash
+                });
+                if let Some(last) = rehearsed {
+                    if let Some(reading) = reading.take() {
+                        reading.await?;
+                    }
+                    read(&state, &last).await?;
+                    read(&state, &new).await?;
+                    sim.reorg(Box::new(joined(&last, &new)), last).await?;
+                    sim.apply(Notification::Committed { new: new.clone() })
+                        .await?;
                 }
-                _ => (new.clone(), Notification::Committed { new }),
-            },
-        };
-
-        let is_reorg = matches!(sent, Notification::Reorged { .. });
-        let tip: B256 = new.tip.hash;
-        to_sim.send(sent).await?;
-        let applied = tokio::time::timeout(
-            APPLY_TIMEOUT,
-            updates.wait_for(|update| update.block_hash == tip),
-        )
-        .await
-        .is_ok();
-        if !applied {
-            warn!(block = new.tip.number, "not applied");
-            continue;
-        }
-
-        if is_reorg {
-            let after = state.snapshot();
-            match differing(&provider, &after).await {
-                Ok(differing) => info!(
-                    block = after.block,
-                    accounts_before = before.accounts.len(),
-                    slots_before = before.storage.len(),
-                    accounts_kept = after.accounts.len(),
-                    slots_kept = after.storage.len(),
-                    differing,
-                    "compared with the node"
-                ),
-                Err(error) => warn!(block = after.block, %error, "not compared"),
+                new
             }
-        }
+        };
 
         if state.snapshot().storage.len() < most_slots
             && reading.as_ref().is_none_or(|reading| reading.is_finished())

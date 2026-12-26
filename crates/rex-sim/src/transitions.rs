@@ -6,7 +6,8 @@ use alloy_primitives::{Address, B256, U256};
 use revm_state::{AccountInfo, Bytecode};
 use std::sync::Arc;
 
-use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
+use crate::fetch::{AccountCache, BlockHashCache, CodeCache, FetchConfig, StorageCache};
+use crate::layered::Layered;
 use crate::state::{BlockReceipts, StateSnapshot};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -179,6 +180,7 @@ pub fn rewind_state(
     caches: Caches,
     undone: &ExecutionChanges,
     common_ancestor: u64,
+    limits: &FetchConfig,
 ) -> StateSnapshot {
     let mut state = current.clone();
     merge_caches(&mut state, caches, current.block_hash);
@@ -188,6 +190,12 @@ pub fn rewind_state(
         for slot in change.storage.keys() {
             state.storage.remove(&(*address, *slot));
         }
+    }
+    if state.accounts.len() > limits.most_accounts_kept {
+        state.accounts = Layered::default();
+    }
+    if state.storage.len() > limits.most_slots_kept {
+        state.storage = Layered::default();
     }
 
     truncate_to(&mut state, common_ancestor);
@@ -244,6 +252,7 @@ pub fn mark_stale(state: &StateSnapshot) -> StateSnapshot {
 mod tests {
     use super::*;
     use rand::{Rng, SeedableRng, rngs::StdRng};
+    use std::collections::BTreeMap;
 
     fn hash(n: u64) -> B256 {
         let mut bytes = [0u8; 32];
@@ -743,8 +752,8 @@ mod tests {
         #[test]
         fn survivors_hold_the_values_of_the_new_tip() {
             type World = (
-                HashMap<Address, AccountInfo>,
-                HashMap<(Address, U256), U256>,
+                BTreeMap<Address, AccountInfo>,
+                BTreeMap<(Address, U256), U256>,
             );
 
             fn random_changes(rng: &mut StdRng) -> ExecutionChanges {
@@ -832,7 +841,7 @@ mod tests {
                 }
 
                 let new_state = build_reorg_state(
-                    rewind_state(&current, caches, &undone, 95),
+                    rewind_state(&current, caches, &undone, 95, &FetchConfig::default()),
                     &applied,
                     &[test_block_data(96)],
                     ChainTip {
@@ -841,7 +850,7 @@ mod tests {
                     },
                 );
 
-                assert!(new_state.accounts.len() > 20 && new_state.storage.len() > 700);
+                assert!(new_state.accounts.len() > 15 && new_state.storage.len() > 700);
                 assert!(
                     new_state
                         .accounts
@@ -871,12 +880,40 @@ mod tests {
                 Caches::default(),
                 &ExecutionChanges::default(),
                 95,
+                &FetchConfig::default(),
             );
 
             assert_eq!(ancestor.receipts_history.back().unwrap().block, 95);
             assert_eq!(ancestor.changed_accounts_history.back().unwrap().block, 95);
             assert!(ancestor.block_hashes.contains_key(&95));
             assert!(!ancestor.block_hashes.contains_key(&96));
+        }
+
+        /// Reads merged at the reorg count towards the limit, and accounts over theirs do not cost the slots.
+        #[test]
+        fn a_reorg_empties_only_the_map_over_its_limit() {
+            let mut current = StateSnapshot {
+                block: 96,
+                block_hash: hash(96),
+                ..Default::default()
+            };
+            current
+                .storage
+                .insert((addr(1), U256::from(0)), U256::from(42));
+            current.accounts.insert(addr(1), account_info(1));
+            let mut caches = Caches::default();
+            caches.accounts.block_hash = hash(96);
+            caches.accounts.data.insert(addr(2), account_info(2));
+
+            let limits = FetchConfig {
+                most_accounts_kept: 1,
+                ..FetchConfig::default()
+            };
+            let ancestor =
+                rewind_state(&current, caches, &ExecutionChanges::default(), 95, &limits);
+
+            assert!(ancestor.accounts.is_empty());
+            assert_eq!(ancestor.storage.len(), 1);
         }
 
         /// A snapshot that is not at the old tip keeps no account and no slot, so the new chain's diffs land on nothing.

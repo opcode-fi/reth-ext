@@ -16,6 +16,10 @@ const fn default_flush_timeout_ms() -> u64 {
     15_000
 }
 
+const fn default_most_entries_kept() -> usize {
+    4_000_000
+}
+
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FetchConfig {
@@ -36,6 +40,12 @@ pub struct FetchConfig {
     /// Wall-clock bound on a fetch manager draining in-flight RPCs during a changeset flush.
     #[serde(default = "default_flush_timeout_ms")]
     pub flush_timeout_ms: u64,
+    /// Accounts a reorg may leave in memory; if there are more, all of them go.
+    #[serde(default = "default_most_entries_kept")]
+    pub most_accounts_kept: usize,
+    /// Storage slots a reorg may leave in memory; if there are more, all of them go.
+    #[serde(default = "default_most_entries_kept")]
+    pub most_slots_kept: usize,
 }
 
 impl Default for FetchConfig {
@@ -48,6 +58,8 @@ impl Default for FetchConfig {
             rpc_timeout_ms: default_rpc_timeout_ms(),
             wait_timeout_ms: default_wait_timeout_ms(),
             flush_timeout_ms: default_flush_timeout_ms(),
+            most_accounts_kept: default_most_entries_kept(),
+            most_slots_kept: default_most_entries_kept(),
         }
     }
 }

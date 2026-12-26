@@ -49,6 +49,7 @@ fn cfg(permits: usize, flush_ms: u64) -> FetchConfig {
         rpc_timeout_ms: 1_000,
         wait_timeout_ms: 2_000,
         flush_timeout_ms: flush_ms,
+        ..FetchConfig::default()
     }
 }
 

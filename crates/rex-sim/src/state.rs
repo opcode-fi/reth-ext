@@ -149,7 +149,7 @@ pub struct StaticState {
     inner: ArcSwap<StateSnapshot>,
     generation: AtomicU64,
     channels: FetchChannels,
-    fetch: FetchConfig,
+    pub(crate) fetch: FetchConfig,
 }
 
 impl StaticState {

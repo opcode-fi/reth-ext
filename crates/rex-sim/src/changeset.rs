@@ -330,6 +330,7 @@ pub async fn run_changeset_manager(
                         ),
                         &extract_execution_changes(&old),
                         common_ancestor,
+                        &state.fetch,
                     ),
                     _ => forget_state(&current_snapshot, common_ancestor),
                 };
