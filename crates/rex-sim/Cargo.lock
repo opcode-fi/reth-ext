@@ -4097,7 +4097,7 @@ dependencies = [
 
 [[package]]
 name = "rex-sim"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "alloy-consensus",
  "alloy-eips",
@@ -4106,6 +4106,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-provider",
  "alloy-rlp",
+ "alloy-rpc-client",
  "alloy-rpc-types",
  "alloy-transport-http",
  "arc-swap",

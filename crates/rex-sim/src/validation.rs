@@ -76,6 +76,7 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReorgValidation {
+    AtOldTip,
     Valid,
     AcceptAny,
     Mismatch,
@@ -83,7 +84,7 @@ pub enum ReorgValidation {
 
 impl ReorgValidation {
     pub fn is_acceptable(&self) -> bool {
-        matches!(self, ReorgValidation::Valid | ReorgValidation::AcceptAny)
+        !matches!(self, ReorgValidation::Mismatch)
     }
 }
 
@@ -100,7 +101,10 @@ where
     }
 
     if old_tip.hash == current.block_hash {
-        return ReorgValidation::Valid;
+        return match current.stale {
+            true => ReorgValidation::Valid,
+            false => ReorgValidation::AtOldTip,
+        };
     }
 
     for (num, hash) in old_chain_blocks {
@@ -337,7 +341,7 @@ mod tests {
         }
 
         #[test]
-        fn perfect_match_is_valid() {
+        fn our_tip_replaced_is_at_old_tip() {
             let current = CurrentState {
                 block: 100,
                 block_hash: hash(100),
@@ -351,8 +355,26 @@ mod tests {
             };
 
             let result = validate_chain_reorged(current, old_tip, std::iter::empty());
-            assert_eq!(result, ReorgValidation::Valid);
+            assert_eq!(result, ReorgValidation::AtOldTip);
             assert!(result.is_acceptable());
+        }
+
+        #[test]
+        fn a_stale_state_is_never_at_old_tip() {
+            let current = CurrentState {
+                block: 100,
+                block_hash: hash(100),
+                stale: true,
+            };
+
+            let old_tip = BlockInfo {
+                number: 100,
+                hash: hash(100),
+                parent_hash: hash(99),
+            };
+
+            let result = validate_chain_reorged(current, old_tip, std::iter::empty());
+            assert_eq!(result, ReorgValidation::Valid);
         }
 
         #[test]

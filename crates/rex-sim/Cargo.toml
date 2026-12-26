@@ -1,6 +1,6 @@
 [package]
 name = "rex-sim"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "In-memory, lazily-hydrated revm DatabaseRef kept at chain tip by reth-rex notifications"
 license = "MIT OR Apache-2.0"
@@ -40,6 +40,7 @@ alloy-primitives = { version = "1", features = ["rand"] }
 revm = { version = "43", default-features = false, features = ["std", "optional_balance_check", "optional_no_base_fee"] }
 alloy-evm = "0.39"
 alloy-hardforks = "0.4"
+alloy-rpc-client = "2"
 rex-cons = { path = "../rex-cons" }
 tracing-subscriber = "0.3"
 

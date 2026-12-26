@@ -8,8 +8,9 @@ const FOLD_SHARE: usize = 32;
 #[derive(Clone, Debug)]
 pub struct Layered<K, V> {
     base: Arc<HashMap<K, V>>,
-    recent: HashMap<K, V>,
-    recent_only: usize,
+    /// Entries newer than the base, `None` for one removed since.
+    recent: HashMap<K, Option<V>>,
+    len: usize,
 }
 
 impl<K, V> Default for Layered<K, V> {
@@ -17,14 +18,17 @@ impl<K, V> Default for Layered<K, V> {
         Self {
             base: Arc::default(),
             recent: HashMap::default(),
-            recent_only: 0,
+            len: 0,
         }
     }
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> Layered<K, V> {
     pub fn get(&self, key: &K) -> Option<&V> {
-        self.recent.get(key).or_else(|| self.base.get(key))
+        match self.recent.get(key) {
+            Some(recent) => recent.as_ref(),
+            None => self.base.get(key),
+        }
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
@@ -33,30 +37,41 @@ impl<K: Eq + Hash + Clone, V: Clone> Layered<K, V> {
 
     pub fn insert(&mut self, key: K, value: V) {
         if !self.contains_key(&key) {
-            self.recent_only += 1;
+            self.len += 1;
         }
-        self.recent.insert(key, value);
+        self.recent.insert(key, Some(value));
     }
 
     pub fn update_known(&mut self, key: &K, value: &V) {
         if self.contains_key(key) {
-            self.recent.insert(key.clone(), value.clone());
+            self.recent.insert(key.clone(), Some(value.clone()));
+        }
+    }
+
+    pub fn remove(&mut self, key: &K) {
+        if self.contains_key(key) {
+            self.len -= 1;
+            self.recent.insert(key.clone(), None);
         }
     }
 
     pub fn len(&self) -> usize {
-        self.base.len() + self.recent_only
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.base
             .iter()
             .filter(|(key, _)| !self.recent.contains_key(*key))
-            .chain(&self.recent)
+            .chain(
+                self.recent
+                    .iter()
+                    .filter_map(|(key, value)| Some((key, value.as_ref()?))),
+            )
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &K> {
@@ -73,9 +88,13 @@ impl<K: Eq + Hash + Clone, V: Clone> Layered<K, V> {
 
     pub fn fold(&mut self) {
         let mut base = HashMap::clone(&self.base);
-        base.extend(std::mem::take(&mut self.recent));
+        for (key, value) in std::mem::take(&mut self.recent) {
+            match value {
+                Some(value) => base.insert(key, value),
+                None => base.remove(&key),
+            };
+        }
         self.base = Arc::new(base);
-        self.recent_only = 0;
     }
 }
 
@@ -89,9 +108,11 @@ impl<K: Eq + Hash + Clone, V: Clone> Extend<(K, V)> for Layered<K, V> {
 
 impl<K: Eq + Hash, V> FromIterator<(K, V)> for Layered<K, V> {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(entries: T) -> Self {
+        let base: HashMap<K, V> = entries.into_iter().collect();
         Self {
-            base: Arc::new(entries.into_iter().collect()),
-            ..Self::default()
+            len: base.len(),
+            base: Arc::new(base),
+            recent: HashMap::default(),
         }
     }
 }
@@ -115,7 +136,11 @@ mod tests {
                     earlier.push((layered.clone(), one.clone()));
                     layered.fold();
                 }
-                1..=40 => {
+                1..=20 => {
+                    layered.remove(&key);
+                    one.remove(&key);
+                }
+                21..=60 => {
                     layered.insert(key, step);
                     one.insert(key, step);
                 }

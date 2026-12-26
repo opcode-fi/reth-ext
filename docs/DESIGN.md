@@ -142,9 +142,23 @@ the only writer. Per notification:
    share of the base is folded into a new base. The contents do not change, so the
    generation does not either. A snapshot held elsewhere keeps the base it had.
 
-Reorgs run the same shape via `build_reorg_state`: revert the old chain's
-changes, apply the new chain's, and truncate receipt and changed-account history
-from the reorg point. Reverts (`ChainReverted`) revert without applying.
+Reorgs run the same shape in two steps. `rewind_state` merges the flushed caches,
+removes every account and slot the old chain changed, and cuts block hashes,
+receipts and changed accounts at the common ancestor; `build_reorg_state` then
+applies the new chain. Everything else stays, because no block on either side
+changed it. What was removed is read again at the new tip.
+
+- The stream sends the old chain with all accounts and slots it changed, in the
+  same layout as the new one. Their old values are not needed, only their keys.
+- Reads go to the node by block number, so one that races the reorg can return
+  the new chain's value while the snapshot is still on the old tip. That is
+  harmless: a value only the old chain changed is removed, one the new chain
+  changed is overwritten, any other is the same on both sides.
+- It needs a snapshot that is not stale and sits exactly at the old tip
+  (`ReorgValidation::AtOldTip`), and two chains that start from the same parent.
+  Otherwise `forget_state` keeps only code and history up to the common ancestor.
+
+Reverts (`ChainReverted`) forget as well and leave the snapshot stale.
 
 **Staleness is a latch.** A `Gap` or `OverlapMismatch` flushes the caches, marks
 the snapshot stale, and swaps it in. From then on *every* `DatabaseRef` read
@@ -204,18 +218,19 @@ porting to a faster chain:
 ## 8. Testing
 
 ```bash
-cd crates/rex-sim && cargo test              # 64 offline tests
+cd crates/rex-sim && cargo test              # 68 offline tests
 cd crates/rex-sim && cargo test -- --ignored # 3 more, needs a node on :8545
 ```
 
 Coverage is concentrated where the bugs are:
 
-- `transitions.rs` (28) — commit/reorg/revert snapshot construction and cache merging.
-- `validation.rs` (17) — the continuity verdicts, including every gap and overlap shape.
+- `transitions.rs` (31) — commit/reorg/revert snapshot construction and cache merging,
+  with random reorgs whose survivors must all hold the new tip's values.
+- `validation.rs` (18) — the continuity verdicts, including every gap and overlap shape.
 - `manager_tests.rs` (13) — the fetch managers against a `MockRpc`: tag
   invalidation, epoch guarding, flush drain, code-hint resolution, hash mismatch.
 - `state.rs` (4) — history ring-buffer bounds.
-- `layered.rs` (1) — a layered map against one plain map, folds and earlier clones included.
+- `layered.rs` (1) — a layered map against one plain map, removals, folds and earlier clones included.
 
 Above the unit tests there are two integration levers:
 

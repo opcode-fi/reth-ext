@@ -15,7 +15,7 @@ use crate::fetch::{AccountCache, BlockHashCache, CodeCache, StorageCache};
 use crate::state::{BlockReceipts, StateSnapshot, StaticState};
 use crate::transitions::{
     AccountChange, BlockData, Caches, ChainTip, ExecutionChanges, build_commit_state,
-    build_reorg_state, build_revert_state, mark_stale,
+    build_reorg_state, build_revert_state, forget_state, mark_stale, rewind_state,
 };
 use crate::validation::{
     BlockInfo, CommitValidation, CurrentState, ReorgValidation, validate_chain_committed,
@@ -270,7 +270,7 @@ pub async fn run_changeset_manager(
                 let current_state = CurrentState {
                     block: current_block,
                     block_hash: current_hash,
-                    stale: false,
+                    stale: current_snapshot.stale,
                 };
                 let old_tip_info = BlockInfo {
                     number: old_tip_num,
@@ -291,7 +291,8 @@ pub async fn run_changeset_manager(
                     );
                 }
 
-                let _ = flush_all_caches(&flush_handles).await;
+                let (account_cache, code_cache, storage_cache, block_hash_cache) =
+                    flush_all_caches(&flush_handles).await;
 
                 let blocks = match extract_block_data(&new) {
                     Ok(blocks) if validation.is_acceptable() => blocks,
@@ -317,8 +318,22 @@ pub async fn run_changeset_manager(
                     hash: new_tip_hash,
                 };
 
-                let new_state =
-                    build_reorg_state(&current_snapshot, common_ancestor, &changes, &blocks, tip);
+                let same_fork_point = old.first().parent_hash == new.first().parent_hash;
+                let ancestor = match validation {
+                    ReorgValidation::AtOldTip if same_fork_point => rewind_state(
+                        &current_snapshot,
+                        caches_from_tuple(
+                            account_cache,
+                            code_cache,
+                            storage_cache,
+                            block_hash_cache,
+                        ),
+                        &extract_execution_changes(&old),
+                        common_ancestor,
+                    ),
+                    _ => forget_state(&current_snapshot, common_ancestor),
+                };
+                let new_state = build_reorg_state(ancestor, &changes, &blocks, tip);
 
                 let accounts_count = new_state.accounts.len();
                 let code_count = new_state.code.len();
@@ -341,7 +356,9 @@ pub async fn run_changeset_manager(
                     block_hashes = block_hashes_count,
                     receipts_blocks = receipts_blocks,
                     reorg_depth,
-                    "Reorg state applied (caches discarded)"
+                    accounts_before = current_snapshot.accounts.len(),
+                    storage_before = current_snapshot.storage.len(),
+                    "Reorg state applied"
                 );
 
                 if let Some(ref sender) = update_sender {

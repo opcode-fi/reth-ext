@@ -106,10 +106,11 @@ pub fn merge_caches(
 }
 
 pub fn apply_execution_changes(state: &mut StateSnapshot, changes: &ExecutionChanges) {
+    let absent = AccountInfo::default();
     for (address, account_change) in &changes.accounts {
-        if let Some(info) = &account_change.info {
-            state.accounts.update_known(address, info);
-        }
+        state
+            .accounts
+            .update_known(address, account_change.info.as_ref().unwrap_or(&absent));
 
         for (slot, value) in &account_change.storage {
             state.storage.update_known(&(*address, *slot), value);
@@ -159,38 +160,60 @@ pub fn build_commit_state(
     (new_state, stats)
 }
 
-fn copy_history_before(current: &StateSnapshot, cutoff: u64, new_state: &mut StateSnapshot) {
-    for receipt_block in &current.receipts_history {
-        if receipt_block.block <= cutoff {
-            new_state.receipts_history.push_back(receipt_block.clone());
-        }
-    }
-    for changed in &current.changed_accounts_history {
-        if changed.block <= cutoff {
-            new_state
-                .changed_accounts_history
-                .push_back(changed.clone());
-        }
-    }
-    new_state.block_hashes = current
+fn truncate_to(state: &mut StateSnapshot, common_ancestor: u64) {
+    state.truncate_receipts(common_ancestor + 1);
+    state.truncate_changed_accounts(common_ancestor + 1);
+    let undone: Vec<u64> = state
         .block_hashes
-        .iter()
-        .filter(|(block_num, _)| **block_num <= cutoff)
-        .map(|(block_num, hash)| (*block_num, *hash))
+        .keys()
+        .filter(|number| **number > common_ancestor)
+        .copied()
         .collect();
+    for number in &undone {
+        state.block_hashes.remove(number);
+    }
+}
 
-    new_state.code = current.code.clone();
+pub fn rewind_state(
+    current: &StateSnapshot,
+    caches: Caches,
+    undone: &ExecutionChanges,
+    common_ancestor: u64,
+) -> StateSnapshot {
+    let mut state = current.clone();
+    merge_caches(&mut state, caches, current.block_hash);
+
+    for (address, change) in &undone.accounts {
+        state.accounts.remove(address);
+        for slot in change.storage.keys() {
+            state.storage.remove(&(*address, *slot));
+        }
+    }
+
+    truncate_to(&mut state, common_ancestor);
+    state
+}
+
+pub fn forget_state(current: &StateSnapshot, common_ancestor: u64) -> StateSnapshot {
+    let mut state = StateSnapshot {
+        code: current.code.clone(),
+        block_hashes: current.block_hashes.clone(),
+        receipts_history: current.receipts_history.clone(),
+        changed_accounts_history: current.changed_accounts_history.clone(),
+        ..Default::default()
+    };
+    truncate_to(&mut state, common_ancestor);
+    state
 }
 
 pub fn build_reorg_state(
-    current: &StateSnapshot,
-    common_ancestor: u64,
+    ancestor: StateSnapshot,
     changes: &ExecutionChanges,
     blocks: &[BlockData],
     tip: ChainTip,
 ) -> StateSnapshot {
-    let mut new_state = StateSnapshot::default();
-    copy_history_before(current, common_ancestor, &mut new_state);
+    let mut new_state = ancestor;
+    new_state.stale = false;
     apply_execution_changes(&mut new_state, changes);
     apply_block_data(&mut new_state, blocks);
 
@@ -203,14 +226,12 @@ pub fn build_reorg_state(
 }
 
 pub fn build_revert_state(current: &StateSnapshot, common_ancestor: u64) -> StateSnapshot {
-    let mut new_state = StateSnapshot {
+    StateSnapshot {
         stale: true,
         block: common_ancestor,
         block_hash: B256::ZERO,
-        ..Default::default()
-    };
-    copy_history_before(current, common_ancestor, &mut new_state);
-    new_state
+        ..forget_state(current, common_ancestor)
+    }
 }
 
 pub fn mark_stale(state: &StateSnapshot) -> StateSnapshot {
@@ -222,6 +243,7 @@ pub fn mark_stale(state: &StateSnapshot) -> StateSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     fn hash(n: u64) -> B256 {
         let mut bytes = [0u8; 32];
@@ -426,6 +448,19 @@ mod tests {
         }
 
         #[test]
+        fn an_account_the_block_removed_becomes_empty() {
+            let mut state = StateSnapshot::default();
+            state.accounts.insert(addr(1), account_info(1000));
+
+            let mut changes = ExecutionChanges::default();
+            changes.accounts.insert(addr(1), AccountChange::default());
+
+            apply_execution_changes(&mut state, &changes);
+
+            assert_eq!(state.accounts.get(&addr(1)), Some(&AccountInfo::default()));
+        }
+
+        #[test]
         fn applies_contracts() {
             let mut state = StateSnapshot::default();
 
@@ -626,8 +661,7 @@ mod tests {
                 .insert((addr(1), U256::from(0)), U256::from(42));
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
@@ -648,8 +682,7 @@ mod tests {
                 .insert(hash(1), Bytecode::new_raw(vec![0x60].into()));
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
@@ -669,8 +702,7 @@ mod tests {
             current.push_receipts(test_receipts(100));
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
@@ -692,8 +724,7 @@ mod tests {
             current.block_hashes.insert(100, hash(100));
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
@@ -708,7 +739,147 @@ mod tests {
             assert!(!new_state.block_hashes.contains_key(&100));
         }
 
-        /// A reorg empties the snapshot, so the new chain's diffs land on nothing and every read goes lazy.
+        /// Whatever survives a reorg holds the value of the new tip, also when a read raced the reorg.
+        #[test]
+        fn survivors_hold_the_values_of_the_new_tip() {
+            type World = (
+                HashMap<Address, AccountInfo>,
+                HashMap<(Address, U256), U256>,
+            );
+
+            fn random_changes(rng: &mut StdRng) -> ExecutionChanges {
+                let accounts = (0..rng.gen_range(0..30))
+                    .map(|_| {
+                        let change = AccountChange {
+                            info: rng.gen_bool(0.9).then(|| account_info(rng.r#gen())),
+                            storage: (0..rng.gen_range(0..8))
+                                .map(|_| {
+                                    (
+                                        U256::from(rng.gen_range(0..20)),
+                                        U256::from(rng.r#gen::<u64>()),
+                                    )
+                                })
+                                .collect(),
+                        };
+                        (addr(rng.gen_range(0..60)), change)
+                    })
+                    .collect();
+                ExecutionChanges {
+                    accounts,
+                    contracts: HashMap::new(),
+                }
+            }
+
+            fn after((accounts, storage): &World, changes: &ExecutionChanges) -> World {
+                let (mut accounts, mut storage) = (accounts.clone(), storage.clone());
+                for (address, change) in &changes.accounts {
+                    accounts.insert(*address, change.info.clone().unwrap_or_default());
+                    for (slot, value) in &change.storage {
+                        storage.insert((*address, *slot), *value);
+                    }
+                }
+                (accounts, storage)
+            }
+
+            let mut rng = StdRng::seed_from_u64(1);
+            let ancestor: World = (
+                (0..60).map(|n| (addr(n), account_info(n))).collect(),
+                (0..60)
+                    .flat_map(|n| (0..20).map(move |slot| (n, slot)))
+                    .map(|(n, slot)| ((addr(n), U256::from(slot)), U256::from(n * slot)))
+                    .collect(),
+            );
+
+            for _ in 0..200 {
+                let (undone, applied) = (random_changes(&mut rng), random_changes(&mut rng));
+                let old_tip = after(&ancestor, &undone);
+                let new_tip = after(&ancestor, &applied);
+
+                let mut current = StateSnapshot {
+                    block: 96,
+                    block_hash: hash(96),
+                    ..Default::default()
+                };
+                let mut caches = Caches::default();
+                caches.accounts.block_hash = hash(96);
+                caches.storage.block_hash = hash(96);
+                for (address, info) in &old_tip.0 {
+                    match rng.gen_range(0..4) {
+                        0 => current.accounts.insert(*address, info.clone()),
+                        1 => {
+                            caches.accounts.data.insert(*address, info.clone());
+                        }
+                        2 => {
+                            caches
+                                .accounts
+                                .data
+                                .insert(*address, new_tip.0[address].clone());
+                        }
+                        _ => {}
+                    }
+                }
+                for (key, value) in &old_tip.1 {
+                    match rng.gen_range(0..4) {
+                        0 => current.storage.insert(*key, *value),
+                        1 => {
+                            caches.storage.data.insert(*key, *value);
+                        }
+                        2 => {
+                            caches.storage.data.insert(*key, new_tip.1[key]);
+                        }
+                        _ => {}
+                    }
+                }
+
+                let new_state = build_reorg_state(
+                    rewind_state(&current, caches, &undone, 95),
+                    &applied,
+                    &[test_block_data(96)],
+                    ChainTip {
+                        number: 96,
+                        hash: hash(9696),
+                    },
+                );
+
+                assert!(new_state.accounts.len() > 20 && new_state.storage.len() > 700);
+                assert!(
+                    new_state
+                        .accounts
+                        .iter()
+                        .all(|(address, info)| new_tip.0[address] == *info)
+                );
+                assert!(
+                    new_state
+                        .storage
+                        .iter()
+                        .all(|(key, value)| new_tip.1[key] == *value)
+                );
+            }
+        }
+
+        #[test]
+        fn rewinding_cuts_history_at_common_ancestor() {
+            let mut current = StateSnapshot::default();
+            for block in [94, 95, 96] {
+                current.push_receipts(test_receipts(block));
+                current.push_changed_accounts(block, vec![addr(block)]);
+                current.block_hashes.insert(block, hash(block));
+            }
+
+            let ancestor = rewind_state(
+                &current,
+                Caches::default(),
+                &ExecutionChanges::default(),
+                95,
+            );
+
+            assert_eq!(ancestor.receipts_history.back().unwrap().block, 95);
+            assert_eq!(ancestor.changed_accounts_history.back().unwrap().block, 95);
+            assert!(ancestor.block_hashes.contains_key(&95));
+            assert!(!ancestor.block_hashes.contains_key(&96));
+        }
+
+        /// A snapshot that is not at the old tip keeps no account and no slot, so the new chain's diffs land on nothing.
         #[test]
         fn applies_new_chain_changes() {
             let current = StateSnapshot::default();
@@ -725,8 +896,7 @@ mod tests {
             let blocks = vec![test_block_data(98)];
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &changes,
                 &blocks,
                 ChainTip {
@@ -754,8 +924,7 @@ mod tests {
             );
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &changes,
                 &[test_block_data(98)],
                 ChainTip {
@@ -775,8 +944,7 @@ mod tests {
             current.push_changed_accounts(100, vec![addr(100)]);
 
             let new_state = build_reorg_state(
-                &current,
-                95,
+                forget_state(&current, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
@@ -872,8 +1040,7 @@ mod tests {
             state.block_hashes.insert(100, hash(100));
 
             let new_state = build_reorg_state(
-                &state,
-                95,
+                forget_state(&state, 95),
                 &ExecutionChanges::default(),
                 &[],
                 ChainTip {
