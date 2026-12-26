@@ -12,10 +12,10 @@ use alloy_evm::eth::NextEvmEnvAttributes;
 use alloy_evm::{EvmEnv, FromRecoveredTx};
 use alloy_hardforks::EthereumChainHardforks;
 use alloy_hardforks::ethereum::mainnet::{MAINNET_BPO1_TIMESTAMP, MAINNET_BPO2_TIMESTAMP};
-use alloy_primitives::{Address, B256, Bytes};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_provider::{Provider, ProviderBuilder};
 use alloy_rpc_types::{
-    AccessList, BlockId, TransactionRequest,
+    AccessList, BlockId, BlockOverrides, TransactionRequest,
     simulate::{SimBlock, SimulatePayload},
 };
 use parking_lot::RwLock;
@@ -672,17 +672,34 @@ async fn main() {
                     if (parity_mode == ParityMode::Simulate || parity_mode == ParityMode::Both)
                         && tx_type != 3
                     {
-                        let sim_block = SimBlock::default().call(call_request.clone());
+                        let block_env = &evm_env.block_env;
+                        let sim_block = SimBlock {
+                            block_overrides: Some(BlockOverrides {
+                                time: Some(sim_timestamp),
+                                coinbase: Some(block_env.beneficiary),
+                                random: block_env.prevrandao,
+                                base_fee: Some(U256::from(basefee)),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }
+                        .call(call_request.clone());
 
                         let payload = SimulatePayload::default().extend(sim_block);
 
-                        let sim_block_id = BlockId::pending();
-
-                        match provider.simulate(&payload).block_id(sim_block_id).await {
+                        match provider
+                            .simulate(&payload)
+                            .block_id(BlockId::hash(update.block_hash))
+                            .await
+                        {
                             Ok(results) => {
                                 if let Some(block_result) = results.first() {
                                     if let Some(call_result) = block_result.calls.first() {
-                                        let node_output = &call_result.return_data;
+                                        let node_output = call_result
+                                            .error
+                                            .as_ref()
+                                            .and_then(|error| error.data.as_ref())
+                                            .unwrap_or(&call_result.return_data);
 
                                         let local_bytes: &[u8] = local_output
                                             .as_ref()
